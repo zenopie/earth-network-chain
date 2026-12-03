@@ -928,7 +928,7 @@ func (k Keeper) matureVotes(ctx context.Context) {
 				if err := k.GwMatures.Remove(cc, key); err != nil {
 					return err
 				}
-				v.MaturesAt = key.K1() + 86400
+				v.MaturesAt = now + 86400
 				return k.setVote(cc, v)
 			})
 		}

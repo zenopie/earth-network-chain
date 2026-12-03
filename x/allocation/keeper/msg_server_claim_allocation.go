@@ -34,6 +34,9 @@ func (k msgServer) ClaimAllocation(ctx context.Context, msg *types.MsgClaimAlloc
 	if opt.Kind != types.ALLOCATION_KIND_ADDRESS {
 		return nil, errorsmod.Wrap(types.ErrNotClaimable, "only ADDRESS options are claimable")
 	}
+	if opt.Removed {
+		return nil, errorsmod.Wrapf(types.ErrOptionRemoved, "option %d has been removed", msg.OptionId)
+	}
 	// A claimer, when set, restricts who may trigger the claim; when empty anyone
 	// may. Either way the payout goes to opt.Recipient, so a permissionless
 	// trigger cannot redirect funds — it only spends the triggerer's gas.

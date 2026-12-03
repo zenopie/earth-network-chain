@@ -3,6 +3,7 @@ package keeper
 import (
 	"context"
 	"errors"
+	"sort"
 	"strconv"
 
 	"cosmossdk.io/collections"
@@ -189,10 +190,30 @@ func (k Keeper) retireVintages(ctx context.Context) {
 	}
 	var vals []string
 	if err := k.guarded(ctx, func(cc context.Context) error {
-		return k.Validators.Walk(cc, rng, func(v string, _ types.ValidatorState) (bool, error) {
+		seen := make(map[string]struct{}, types.VintageRetireLimit)
+		if err := k.Validators.Walk(cc, rng, func(v string, _ types.ValidatorState) (bool, error) {
+			seen[v] = struct{}{}
+			return len(seen) >= types.VintageRetireLimit, nil
+		}); err != nil {
+			return err
+		}
+		gwCount := 0
+		if err := k.GwEpoch.Walk(cc, rng, func(v string, _ uint64) (bool, error) {
+			seen[v] = struct{}{}
+			gwCount++
+			return gwCount >= types.VintageRetireLimit, nil
+		}); err != nil {
+			return err
+		}
+		vals = make([]string, 0, len(seen))
+		for v := range seen {
 			vals = append(vals, v)
-			return len(vals) >= types.VintageRetireLimit, nil
-		})
+		}
+		sort.Strings(vals)
+		if len(vals) > types.VintageRetireLimit {
+			vals = vals[:types.VintageRetireLimit]
+		}
+		return nil
 	}); err != nil {
 		// Retried in the next block, from the same cursor.
 		k.failure(ctx, "vintage_sweep", sweep.Cursor, err)

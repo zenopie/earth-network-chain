@@ -358,15 +358,15 @@ func (d PrivateMsgDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate boo
 		}
 	}
 
-	if !ctx.IsReCheckTx() && !simulate {
+	if !simulate {
 		// The action's own proofs first: a fee bundle is reusable until it
 		// lands (its nullifiers unspent), so a valid bundle next to a junk
 		// action proof would otherwise cost every bundle proof before the junk
-		// one, on every attempt. Action first, and in CheckTx every proof that
-		// verifies is remembered (ultrahonk.VerifiedCache), so a junk tx costs
-		// a node at most one new verification beyond proofs it already saw
-		// verify. In a block the order changes nothing but which error a doubly
-		// invalid tx reports.
+		// one, on every attempt. Action first, and in CheckTx/ReCheckTx every
+		// proof that verifies is remembered (ultrahonk.VerifiedCache), so
+		// unchanged txs hit the cache in O(1) while a changed credit vintage
+		// or rotated VK evicts the stale tx immediately. In a block the order
+		// changes nothing but which error a doubly invalid tx reports.
 		if hasAction {
 			if err := action.VerifyPrivateAction(pool, msg, actionPrepared); err != nil {
 				return ctx, err

@@ -91,10 +91,9 @@ func TestPolBurnBothSidesLeavesPriceUnchanged(t *testing.T) {
 }
 
 // The auction pool's schedule. Its spoke side is a bridged asset the chain
-// cannot recreate, so only the ERTH is destroyed and the spoke asset is left in
-// the reserve. That walks the pool's price up on purpose: it is what makes
-// arbitrageurs sell ERTH in and take the spoke asset out, so the auction's
-// proceeds end up buying ERTH that later tranches burn.
+// cannot recreate, so each retired tranche withdraws both sides proportionally
+// (preserving external LPs' per-share backing), burns the ERTH leg, and swaps
+// the spoke leg back into the pool to buy back and burn more ERTH.
 func TestPolBurnErthOnlyLeavesTheSpokeAsset(t *testing.T) {
 	k, ctx, bank := initRewardFixture(t)
 	seedPol(t, k, ctx, bank, 1, 4_000_000, 1_000_000, false)
@@ -104,10 +103,12 @@ func TestPolBurnErthOnlyLeavesTheSpokeAsset(t *testing.T) {
 
 	pool, err := k.Pool.Get(ctx, 1)
 	require.NoError(t, err)
-	require.Equal(t, math.NewInt(3_600_000), pool.ReserveErth.Amount)
+	// 400,000 ERTH retired + 359,460 ERTH bought back by swapping the 100,000
+	// spoke slice into the remaining 3,600,000 / 900,000 pool.
+	require.Equal(t, math.NewInt(3_240_540), pool.ReserveErth.Amount)
 	require.Equal(t, math.NewInt(1_000_000), pool.ReserveToken.Amount,
 		"the spoke asset must stay in the pool")
-	require.Equal(t, math.NewInt(400_000), bank.burned.AmountOf("uerth"))
+	require.Equal(t, math.NewInt(759_460), bank.burned.AmountOf("uerth"))
 	require.True(t, bank.burned.AmountOf("utok").IsZero())
 }
 
@@ -305,6 +306,41 @@ func TestPolBurnCountsOnlyErthWhenTheSpokeSurvives(t *testing.T) {
 	require.NoError(t, k.BurnDuePol(ctx))
 
 	counted := bank.counted[earthtypes.SourcePolRetire]
-	require.Equal(t, math.NewInt(400_000), counted.AmountOf("uerth"))
+	require.Equal(t, math.NewInt(759_460), counted.AmountOf("uerth"))
 	require.True(t, counted.AmountOf("utok").IsZero())
+}
+
+// External LPs in the auction pool must not receive a free donation of POL's
+// spoke asset when POL retires: their constant-product backing k = (E/S)*(T/S)
+// only grows by normal swap fees, never by unburned POL spoke equity.
+func TestPolBurnAuctionDoesNotDonateToExternalLPs(t *testing.T) {
+	k, ctx, bank := initRewardFixture(t)
+	// Pool has 2M ERTH + 2M utok across 2M shares: 1M POL + 1M external LP.
+	seedFundedPool(t, k, ctx, bank, 1, 2_000_000, 2_000_000, 0)
+	polShares := math.NewInt(1_000_000)
+	totalShares := math.NewInt(2_000_000)
+	bank.setSupply(types.LPShareDenom(1), totalShares)
+	bank.fundModule(sdk.NewCoin(types.LPShareDenom(1), polShares))
+	require.NoError(t, k.PolBurns.Set(ctx, 1, types.PolBurn{
+		PoolId:          1,
+		TotalShares:     polShares,
+		SharesRemaining: polShares,
+		StartTime:       ctx.BlockTime().Unix(),
+		DurationSeconds: types.PolBurnSeconds,
+		BurnToken:       false,
+	}))
+
+	// Retire half of POL (500k shares: 500k ERTH + 500k utok).
+	ctx = ctx.WithBlockTime(ctx.BlockTime().Add(time.Duration(types.PolBurnSeconds/2) * time.Second))
+	require.NoError(t, k.BurnDuePol(ctx))
+
+	pool, err := k.Pool.Get(ctx, 1)
+	require.NoError(t, err)
+	// Withdrawing both sides leaves 1.5M/1.5M across 1.5M shares; swapping the
+	// 500k utok into 1.5M/1.5M buys ~375k ERTH and burns it, so total burned
+	// ERTH is ~875k (vs 500k under the old donation bug).
+	require.True(t, bank.burned.AmountOf("uerth").GT(math.NewInt(870_000)),
+		"spoke slice must buy back ERTH rather than donate to external LPs, burned=%s", bank.burned.AmountOf("uerth"))
+	require.True(t, bank.burned.AmountOf("utok").IsZero())
+	require.Equal(t, math.NewInt(2_000_000), pool.ReserveToken.Amount)
 }

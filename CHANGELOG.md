@@ -11,6 +11,44 @@ This project follows [semantic versioning](https://semver.org). For a chain that
 means: **any consensus-affecting change is breaking**, whatever the diff looks
 like, because nodes running different versions cannot agree.
 
+## [v1.5.0]
+
+Consensus-breaking: governance upgrade `v1.5.0` (handler in `app/upgrades.go`).
+Wallets must update before the upgrade height (iOS build 49+).
+
+### Security & Consensus Fixes
+
+- **Atomic private delegation (`x/shieldedstaking`)**: `MsgDelegate` now runs
+  inside the private ante (`ExecutesInAnte == true`) so a rejected delegation
+  rolls back its spent shielded notes atomically rather than spending them
+  while failing in the message handler.
+- **Proof-input sighash binding (`x/personhood`, `x/assembly`)**: `SighashFields`
+  now binds proof identity inputs (`root`, `nullifier`(s), `max_predecessor`,
+  `old_nullifier`, `new_nullifier`) on `MsgClaimAnmlDays`, `MsgSetCaretaker`,
+  `MsgBindHandle`, `MsgMoveCaretaker`, `MsgMoveHandle`, `MsgVoteProposal`,
+  `MsgProposeRemoval`, and `MsgVoteRemoval`. `ParseSignal` rejects non-canonical
+  decimal encodings.
+- **PKI DSC revocation guard (`x/assembly`, `x/pki`)**: Multi-revocation
+  classification and `RevokeDsc` reject unplaced DSCs (`ErrNoIssuerCsca`) and
+  prevent unplaced copies from shadowing placed DSCs.
+- **DEX auction POL buyback & burn + volume reclamping (`x/dex`)**: Auction POL
+  retirement withdraws both legs proportionally, swaps the non-hub leg back into
+  ERTH to burn it (routing residue on empty pools to the community pool sink),
+  and reclamps pool volume after ERTH reserve drops. Stale-queue removals are
+  deferred inside `safeexec.Cached` and TWAP observations settle rewards first.
+- **Staking, emission, ante & Barretenberg hardening**:
+  - `x/shieldedstaking`: checkpoint supply before removing empty validator books;
+    walk both `Validators` and `GwEpoch` during monthly vintage sweeps.
+  - `x/earth`, `x/allocation`: cap single-block halt catch-up emission to 24h
+    and fix clock-rewind double-minting in `x/earth`.
+  - `x/personhood`: fix `MsgClaimAnmlDays` `MaxActivation` midnight off-by-one
+    (`(FirstDay-1)*86400 - 1`, rejecting `FirstDay <= 1`).
+  - `x/shielded/ante`: verify proofs on `ReCheckTx` (served in O(1) from
+    `VerifiedCache` when unchanged).
+  - `app`: check `EndBlock` result byte cap before incrementing the meter.
+  - `third_party/barretenberg-go`: fix CGO last-error lifetime, add
+    `LockOSThread` in `numPublicInputs`, and harden C++ bounds checks.
+
 ## [v1.4.0]
 
 Consensus-breaking: governance upgrade `v1.4.0` (handler in `app/upgrades.go`).

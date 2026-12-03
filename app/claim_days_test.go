@@ -29,7 +29,7 @@ func (e *phEnv) claimDays(name, reg string, first, day, maxAct int64, prove bool
 	msg := &personhoodtypes.MsgClaimAnmlDays{Fee: e.bundle(f), FirstDay: uint64(first), Day: uint64(day),
 		Pc: privacy.FieldBytes(claimPC(name).PC()), Ciphertext: ct(name, 21)}
 	if maxAct < 0 {
-		maxAct = (first - 1) * phDay
+		maxAct = (first-1)*phDay - 1
 	}
 	r := personhoodtest.Registrations[reg]
 	rg, err := e.app.PersonhoodKeeper.Registrations.Get(e.ctx(), loadPassport(e.t, reg).nf)

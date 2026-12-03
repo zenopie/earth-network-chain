@@ -297,6 +297,9 @@ func (p Params) Validate() error {
 	if trade > accrual {
 		return fmt.Errorf("buyback_max_trade_seconds (%d) must be at most buyback_max_accrual_seconds (%d)", trade, accrual)
 	}
+	if accrual > 365*SecondsPerDay {
+		return fmt.Errorf("buyback_max_accrual_seconds (%d) exceeds 365 days", accrual)
+	}
 	// A share at or above 100% of the network's registrations is not a bound at
 	// all: one signer could account for everything and still be under it. Zero is
 	// allowed and means "take the default" (see the caps above), so only the

@@ -5,6 +5,7 @@ import (
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
+	personhoodtypes "github.com/earth-network/earth/x/personhood/types"
 	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
 	"github.com/earth-network/earth/zk/privacy"
 )
@@ -27,9 +28,17 @@ func (m *MsgVoteProposal) PrivateBundles() []*shieldedtypes.Bundle {
 // PrivateFee implements PrivateMsg: the fee bundle's uerth balance.
 func (m *MsgVoteProposal) PrivateFee() uint64 { return shieldedtypes.FeeBundleFee(&m.Fee) }
 
-// SighashFields implements PrivateMsg: proposal_id, option.
+// SighashFields implements PrivateMsg: proposal_id, option, membership root, nullifier.
 func (m *MsgVoteProposal) SighashFields(address.Codec) ([]fr.Element, error) {
-	return []fr.Element{privacy.U64(m.ProposalId), privacy.U64(uint64(m.Option))}, nil
+	root, err := personhoodtypes.Field("membership root", m.Membership.Root)
+	if err != nil {
+		return nil, err
+	}
+	nf, err := personhoodtypes.Field("membership nullifier", m.Membership.Nullifier)
+	if err != nil {
+		return nil, err
+	}
+	return []fr.Element{privacy.U64(m.ProposalId), privacy.U64(uint64(m.Option)), root, nf}, nil
 }
 
 // ValidateBasic checks everything that needs no state.
@@ -51,9 +60,17 @@ func (m *MsgProposeRemoval) PrivateBundles() []*shieldedtypes.Bundle {
 // PrivateFee implements PrivateMsg: the fee bundle's uerth balance.
 func (m *MsgProposeRemoval) PrivateFee() uint64 { return shieldedtypes.FeeBundleFee(&m.Fee) }
 
-// SighashFields implements PrivateMsg: option_id.
+// SighashFields implements PrivateMsg: option_id, membership root, nullifier.
 func (m *MsgProposeRemoval) SighashFields(address.Codec) ([]fr.Element, error) {
-	return []fr.Element{privacy.U64(m.OptionId)}, nil
+	root, err := personhoodtypes.Field("membership root", m.Membership.Root)
+	if err != nil {
+		return nil, err
+	}
+	nf, err := personhoodtypes.Field("membership nullifier", m.Membership.Nullifier)
+	if err != nil {
+		return nil, err
+	}
+	return []fr.Element{privacy.U64(m.OptionId), root, nf}, nil
 }
 
 // ValidateBasic checks everything that needs no state.
@@ -72,9 +89,17 @@ func (m *MsgVoteRemoval) PrivateBundles() []*shieldedtypes.Bundle {
 // PrivateFee implements PrivateMsg: the fee bundle's uerth balance.
 func (m *MsgVoteRemoval) PrivateFee() uint64 { return shieldedtypes.FeeBundleFee(&m.Fee) }
 
-// SighashFields implements PrivateMsg: option_id, option.
+// SighashFields implements PrivateMsg: option_id, option, membership root, nullifier.
 func (m *MsgVoteRemoval) SighashFields(address.Codec) ([]fr.Element, error) {
-	return []fr.Element{privacy.U64(m.OptionId), privacy.U64(uint64(m.Option))}, nil
+	root, err := personhoodtypes.Field("membership root", m.Membership.Root)
+	if err != nil {
+		return nil, err
+	}
+	nf, err := personhoodtypes.Field("membership nullifier", m.Membership.Nullifier)
+	if err != nil {
+		return nil, err
+	}
+	return []fr.Element{privacy.U64(m.OptionId), privacy.U64(uint64(m.Option)), root, nf}, nil
 }
 
 // ValidateBasic checks everything that needs no state.

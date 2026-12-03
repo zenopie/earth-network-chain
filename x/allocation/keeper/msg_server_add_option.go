@@ -8,6 +8,7 @@ import (
 	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
 	"github.com/earth-network/earth/x/allocation/types"
 	earthtypes "github.com/earth-network/earth/x/earth/types"
@@ -101,6 +102,9 @@ func (k msgServer) AddAddressOption(ctx context.Context, msg *types.MsgAddAddres
 	recipientBz, err := k.addressCodec.StringToBytes(msg.Recipient)
 	if err != nil {
 		return nil, errorsmod.Wrap(err, "invalid recipient address")
+	}
+	if blocker, ok := k.bankKeeper.(interface{ BlockedAddr(sdk.AccAddress) bool }); ok && blocker.BlockedAddr(recipientBz) {
+		return nil, errorsmod.Wrap(sdkerrors.ErrUnauthorized, "recipient is a blocked module address")
 	}
 	recipient, err := k.addressCodec.BytesToString(recipientBz)
 	if err != nil {

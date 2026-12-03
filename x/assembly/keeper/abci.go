@@ -320,8 +320,10 @@ func (k Keeper) failProposal(ctx context.Context, proposal v1.Proposal, tally ty
 	if err := k.gov.SetProposal(ctx, proposal); err != nil {
 		return err
 	}
-	if err := k.gov.ActiveProposalsQueue.Remove(ctx, collections.Join(*proposal.VotingEndTime, proposal.Id)); err != nil {
-		return err
+	if proposal.VotingEndTime != nil {
+		if err := k.gov.ActiveProposalsQueue.Remove(ctx, collections.Join(*proposal.VotingEndTime, proposal.Id)); err != nil {
+			return err
+		}
 	}
 
 	// Whatever stake's own tally says. x/gov burns a deposit to punish a

@@ -82,6 +82,9 @@ func (h *vkeyHandle) numPublicInputs() (int, error) {
 		return 0, ErrClosed
 	}
 
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	n := C.bb_vkey_num_public_inputs(h.ptr)
 	if n < 0 {
 		return 0, getLastError(errCodeInvalidVKey)
@@ -158,12 +161,12 @@ func (h *vkeyHandle) verifyProof(proof, publicInputs []byte, numInputs int) erro
 // getLastError retrieves the last error message from the C library.
 func getLastError(code int) error {
 	errStr := C.bb_get_last_error()
-	C.bb_clear_last_error()
 
 	var detail string
 	if errStr != nil {
 		detail = C.GoString(errStr)
 	}
+	C.bb_clear_last_error()
 
 	return errorFromCode(code, detail)
 }

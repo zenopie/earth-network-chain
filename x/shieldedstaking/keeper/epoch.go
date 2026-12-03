@@ -648,6 +648,11 @@ func (k Keeper) processValidator(ctx context.Context, valoper string, maxEpoch u
 	}
 	if !s.IsPositive() && vs.PendingDelegation.IsZero() && vs.PendingUndelegation.IsZero() && !b.IsPositive() &&
 		len(all) == len(records) && !orphans {
+		// Flush any pending governance snapshot supply checkpoint before
+		// deleting the book so active proposals retain SupplyAtBlockStart.
+		if err := k.checkpointSupply(ctx, &vs); err != nil {
+			return err
+		}
 		// Nothing left to account for at v (an orphan record keeps the book
 		// until its payout is swept).
 		if err := k.Validators.Remove(ctx, valoper); err != nil {

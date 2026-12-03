@@ -492,20 +492,31 @@ func (k Keeper) SweepStalePools(ctx context.Context) error {
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	for _, entry := range due {
 		poolID := entry.K2()
-		if err := k.PoolStaleQueue.Remove(ctx, entry); err != nil {
-			return err
-		}
-		if err := k.PoolStaleDue.Remove(ctx, poolID); err != nil {
-			return err
-		}
 
-		// Per pool on its own branch, recovering panics: a pool that cannot
-		// be retired is dropped from the queue (it re-enters on its next
-		// trade) rather than halting the chain from the EndBlocker.
+		// Per pool on its own branch, recovering panics: keep queue deletion
+		// inside the cached branch so a failed expiry never removes the pool
+		// from PoolStaleQueue (where RebaseVolumeIndex iterates it). On error
+		// reschedule forward by a day instead of halting the chain.
 		if err := safeexec.Cached(sdkCtx, func(ctx sdk.Context) error {
+			if err := k.PoolStaleQueue.Remove(ctx, entry); err != nil {
+				return err
+			}
+			if err := k.PoolStaleDue.Remove(ctx, poolID); err != nil {
+				return err
+			}
 			return k.expirePoolVolume(ctx, poolID)
 		}); err != nil {
-			sdkCtx.Logger().Error("stale pool sweep failed; dropping the entry", "pool_id", poolID, "err", err)
+			sdkCtx.Logger().Error("stale pool sweep failed; rescheduling", "pool_id", poolID, "err", err)
+			_ = safeexec.Cached(sdkCtx, func(ctx sdk.Context) error {
+				if err := k.PoolStaleQueue.Remove(ctx, entry); err != nil {
+					return err
+				}
+				retryAt := now + 86400
+				if err := k.PoolStaleQueue.Set(ctx, collections.Join(retryAt, poolID)); err != nil {
+					return err
+				}
+				return k.PoolStaleDue.Set(ctx, poolID, retryAt)
+			})
 			sdkCtx.EventManager().EmitEvent(sdk.NewEvent(
 				"pool_volume_expire_failed",
 				sdk.NewAttribute("pool_id", strconv.FormatUint(poolID, 10)),
@@ -651,6 +662,29 @@ func (k Keeper) applyVolume(ctx context.Context, pool *types.Pool, erthAmount ma
 	// setPoolVolume: the sweep itself writes a volume of zero through that
 	// funnel, and must not thereby reschedule the pool it is retiring.
 	return k.scheduleStale(ctx, pool.PoolId, v.IsPositive())
+}
+
+// reclampPoolVolume re-clamps a pool's VolumeWeight to its reduced ERTH depth
+// cap after liquidity leaves (unbonding payout or POL retirement). Assumes
+// settlePoolRewards has already run for pool in this block.
+func (k Keeper) reclampPoolVolume(ctx context.Context, pool *types.Pool) error {
+	if pool.VolumeWeight.IsNil() || !pool.VolumeWeight.IsPositive() {
+		return nil
+	}
+	capped, err := k.capVolume(ctx, *pool, pool.VolumeWeight)
+	if err != nil {
+		return err
+	}
+	if !capped.LT(pool.VolumeWeight) {
+		return nil
+	}
+	if err := k.setPoolVolume(ctx, pool, capped, pool.LastTradedDay); err != nil {
+		return err
+	}
+	if !capped.IsPositive() {
+		return k.scheduleStale(ctx, pool.PoolId, false)
+	}
+	return nil
 }
 
 // initPoolLpIndex starts a new pool at the current index so it cannot collect

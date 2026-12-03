@@ -101,11 +101,10 @@ func TestRevocationProposalExcludesItsSubjects(t *testing.T) {
 		require.Equal(t, de, country)
 	}
 
-	// A DSC no CSCA can have issued constrains nothing among several.
+	// An unverified DSC among several must be refused so a flipped-signature
+	// real DSC cannot bypass exclusion rules in a multi-revocation proposal.
 	revX, _ := revokeAny(t, "C2")
-	require.NoError(t, vote(propose(revA, revX)))
-	_, country = last()
-	require.Equal(t, de, country)
+	require.ErrorIs(t, vote(propose(revA, revX)), types.ErrTooManySubjects)
 
 	// Across countries, an unknown-country CSCA, or an unknown-country DSC
 	// among several: no vote at all.

@@ -83,8 +83,9 @@ func (k Keeper) CheckPrivateMsg(ctx context.Context, msg types.PrivateMsg) (Prep
 			}
 		}
 	}
-	// Every bundle's outputs, plus a note the action may mint.
-	if err := k.checkCapacity(ctx, uint64(types.ActionCount(msg)+1)); err != nil {
+	// Every bundle's outputs, plus up to three notes an action may mint
+	// (e.g. MsgRegister: uanml + registrant uerth + referrer uerth).
+	if err := k.checkCapacity(ctx, uint64(types.ActionCount(msg)+3)); err != nil {
 		return PreparedPrivateMsg{}, err
 	}
 	if err := k.checkReleaseMap(ctx, msg); err != nil {

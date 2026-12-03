@@ -92,6 +92,16 @@ extern "C"
                 return nullptr;
             }
 
+            if (vk->log_circuit_size >= 64)
+            {
+                set_last_error("verification key log_circuit_size out of range");
+                return nullptr;
+            }
+            if (vk->num_public_inputs > static_cast<uint64_t>(INT32_MAX))
+            {
+                set_last_error("verification key num_public_inputs out of range");
+                return nullptr;
+            }
             impl->vk_bytes = std::move(vk_bytes);
             impl->vk = vk;
             impl->num_public_inputs = vk->num_public_inputs;
@@ -211,7 +221,11 @@ extern "C"
             auto vk_and_hash = std::make_shared<Flavor::VKAndHash>(vk);
 
             // Use the same deserialization as the BB CLI (many_from_buffer<uint256_t>)
-            std::vector<uint8_t> pub_bytes(public_inputs, public_inputs + pub_len);
+            std::vector<uint8_t> pub_bytes;
+            if (pub_len > 0)
+            {
+                pub_bytes.assign(public_inputs, public_inputs + pub_len);
+            }
             std::vector<uint8_t> proof_bytes(proof, proof + proof_len);
 
             auto pub_u256 = many_from_buffer<uint256_t>(pub_bytes);

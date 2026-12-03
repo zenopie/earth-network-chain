@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"io"
 
@@ -55,6 +56,7 @@ import (
 	allocationmoduletypes "github.com/earth-network/earth/x/allocation/types"
 	assemblymodulekeeper "github.com/earth-network/earth/x/assembly/keeper"
 	dexmodulekeeper "github.com/earth-network/earth/x/dex/keeper"
+	dexmoduletypes "github.com/earth-network/earth/x/dex/types"
 	earthmodulekeeper "github.com/earth-network/earth/x/earth/keeper"
 	personhoodmodulekeeper "github.com/earth-network/earth/x/personhood/keeper"
 	pkimodulekeeper "github.com/earth-network/earth/x/pki/keeper"
@@ -250,6 +252,12 @@ func New(
 	app.AllocationKeeper.RegisterResidueSink(
 		allocationmodulekeeper.ResidueSink(app.AllocationKeeper, app.DistrKeeper),
 	)
+	// Non-hub spoke assets left behind if an auction pool empties completely
+	// go to the community pool rather than being burned.
+	dexModAddr := authtypes.NewModuleAddress(dexmoduletypes.ModuleName)
+	app.DexKeeper.RegisterCommunityPoolSink(func(ctx context.Context, coins sdk.Coins) error {
+		return app.DistrKeeper.FundCommunityPool(ctx, coins, dexModAddr)
+	})
 
 	// The shielded pool's bank rules: nothing enters the pool account except
 	// through its keeper, and ANML never reaches an ordinary account. Every

@@ -146,8 +146,9 @@ func TestCaretakerPredecessorBound(t *testing.T) {
 	bound := now - 1000 - types.ActivationMarginSeconds
 	nf := privacy.FieldBytes(privacy.U64(77))
 	split := []allocationtypes.AllocationWeight{{OptionId: 1, Percent: 100}}
+	root := privacy.FieldBytes(privacy.U64(1))
 	m := &types.MsgSetCaretaker{Fee: feeStub(), MaxPredecessor: uint64(bound - 1), Percentages: split,
-		Membership: types.Membership{Nullifier: nf}}
+		Membership: types.Membership{Root: root, Nullifier: nf}}
 	st, err := k.caretakerStatement(ctx, m)
 	require.NoError(t, err)
 	require.Equal(t, bound-1, st.MaxPredecessor)
@@ -178,7 +179,7 @@ func TestCaretakerPredecessorBound(t *testing.T) {
 	_, err = k.applyMoveCaretaker(ctx, owner, nf)
 	require.ErrorIs(t, err, types.ErrCaretakerMovedOut, "nor receive one")
 	mo := &types.MsgSetCaretaker{Fee: feeStub(), MaxPredecessor: uint64(types.NoBound), Percentages: split,
-		Membership: types.Membership{Nullifier: owner}}
+		Membership: types.Membership{Root: root, Nullifier: owner}}
 	_, err = k.caretakerStatement(ctx, mo)
 	require.NoError(t, err)
 	n, err := k.getCaretakerCount(ctx)
@@ -228,7 +229,7 @@ func TestClaimDaysChecks(t *testing.T) {
 		Claim: types.ClaimProof{Proof: make([]byte, shieldedtypes.ProofBytes), Root: root, Nullifiers: [][]byte{nf(0), nf(1), nf(2), nf(3)}}}
 	st, err := k.checkClaimDays(ctx, m)
 	require.NoError(t, err)
-	require.Equal(t, int64(today-4)*types.SecondsPerDay, st.MaxActivation, "the first day's bound")
+	require.Equal(t, int64(today-4)*types.SecondsPerDay-1, st.MaxActivation, "the first day's bound")
 	require.Len(t, st.Scopes, 4)
 	for i, s := range st.Scopes {
 		require.Equal(t, privacy.ClaimScope(today-3+uint64(i)), s)

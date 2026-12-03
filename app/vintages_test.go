@@ -246,10 +246,10 @@ func TestVintageDelegateCurrentOnly(t *testing.T) {
 
 	m := fakeDelegateMsg(e.valoper(vA), uint64(ssErth), "old")
 	m.Derth = e.exactDerth(vA, m.Amount)
-	_, err := e.stakeSrv().Delegate(e.fakeAuthorized(m), m)
+	_, err := e.tryFakeDelegate(m)
 	require.ErrorIs(t, err, sstypes.ErrVintage, "vintage 0 is January's: not the current one")
 	m.Vintage = e.month()
-	_, err = e.stakeSrv().Delegate(e.fakeAuthorized(m), m)
+	_, err = e.tryFakeDelegate(m)
 	require.NoError(t, err)
 
 	r := &sstypes.MsgRestake{Validator: e.valoper(vA), Stake: fakeStake("future", false), Vintage: sstypes.AddMonths(e.month(), 1)}
@@ -427,7 +427,7 @@ func TestVintageRetirementAndWithdrawal(t *testing.T) {
 	require.ErrorIs(t, err, sstypes.ErrRetiredVintage)
 	dm := fakeDelegateMsg(e.valoper(vA), uint64(ssErth), "r-delegate")
 	dm.Derth, dm.Vintage = e.exactDerth(vA, dm.Amount), jan
-	_, err = srv.Delegate(e.fakeAuthorized(dm), dm)
+	_, err = e.tryFakeDelegate(dm)
 	require.ErrorIs(t, err, sstypes.ErrVintage)
 	split := &sstypes.MsgUndelegate{Validator: e.valoper(vA), Amount: 1, Stake: fakeStake("r-split", false),
 		Pc: privacy.FieldBytes(ssDet("pc", 9)), Ciphertext: shieldedtest.BlindCT("r-split"),

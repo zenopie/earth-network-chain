@@ -145,7 +145,9 @@ func (c *Curve) add(x1, y1, x2, y2 *big.Int) (*big.Int, *big.Int) {
 	// lambda = (y2-y1)/(x2-x1)
 	num := new(big.Int).Sub(y2, y1)
 	den := new(big.Int).Sub(x2, x1)
-	den.ModInverse(den.Mod(den, c.P), c.P)
+	if den.ModInverse(den.Mod(den, c.P), c.P) == nil {
+		return nil, nil
+	}
 	lam := num.Mul(num, den)
 	lam.Mod(lam, c.P)
 	x3 := new(big.Int).Mul(lam, lam)
@@ -168,7 +170,9 @@ func (c *Curve) double(x1, y1 *big.Int) (*big.Int, *big.Int) {
 	num.Mul(num, big.NewInt(3))
 	num.Add(num, c.A)
 	den := new(big.Int).Lsh(y1, 1)
-	den.ModInverse(den.Mod(den, c.P), c.P)
+	if den.ModInverse(den.Mod(den, c.P), c.P) == nil {
+		return nil, nil
+	}
 	lam := num.Mul(num, den)
 	lam.Mod(lam, c.P)
 	x3 := new(big.Int).Mul(lam, lam)

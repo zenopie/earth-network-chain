@@ -221,7 +221,12 @@ func (k Keeper) SetWeightedVoterSettled(ctx context.Context, stream types.Stream
 	}
 	var ws []types.OptionWeight
 	sum := math.ZeroInt()
+	seen := make(map[uint64]struct{}, len(weights))
 	for _, w := range weights {
+		if _, dup := seen[w.OptionId]; dup {
+			return errorsmod.Wrapf(types.ErrBadPercentages, "option %d listed twice", w.OptionId)
+		}
+		seen[w.OptionId] = struct{}{}
 		if w.Weight.IsNil() || w.Weight.IsNegative() {
 			return errorsmod.Wrapf(types.ErrBadPercentages, "option %d has a negative weight", w.OptionId)
 		}

@@ -118,7 +118,7 @@ func MembershipPublicInputs(m Membership, scope, signal, excludedDsc, excludedCo
 // byte as dedup keys.
 func ParseSignal(s string) (fr.Element, error) {
 	n, ok := new(big.Int).SetString(s, 10)
-	if !ok || n.Sign() < 0 || n.Cmp(fr.Modulus()) >= 0 {
+	if !ok || n.Sign() < 0 || n.Cmp(fr.Modulus()) >= 0 || n.String() != s {
 		return fr.Element{}, ErrBadPublicInputs.Wrapf("bad public signal %q", s)
 	}
 	var e fr.Element
@@ -281,13 +281,27 @@ func (m *MsgClaimAnmlDays) PrivateBundles() []*shieldedtypes.Bundle {
 // PrivateFee implements PrivateMsg: the fee bundle's uerth balance.
 func (m *MsgClaimAnmlDays) PrivateFee() uint64 { return shieldedtypes.FeeBundleFee(&m.Fee) }
 
-// SighashFields implements PrivateMsg: first_day, day, pc, Bytes(ciphertext).
+// SighashFields implements PrivateMsg: first_day, day, pc, Bytes(ciphertext),
+// claim root, len(nullifiers), and each nullifier.
 func (m *MsgClaimAnmlDays) SighashFields(address.Codec) ([]fr.Element, error) {
 	pc, err := Field("pc", m.Pc)
 	if err != nil {
 		return nil, err
 	}
-	return []fr.Element{privacy.U64(m.FirstDay), privacy.U64(m.Day), pc, privacy.Bytes(m.Ciphertext)}, nil
+	root, err := Field("claim root", m.Claim.Root)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]fr.Element, 0, 6+len(m.Claim.Nullifiers))
+	out = append(out, privacy.U64(m.FirstDay), privacy.U64(m.Day), pc, privacy.Bytes(m.Ciphertext), root, privacy.U64(uint64(len(m.Claim.Nullifiers))))
+	for i, nf := range m.Claim.Nullifiers {
+		e, err := Field(fmt.Sprintf("claim nullifier %d", i), nf)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 // Days is how many days the msg claims: first_day..day. 0 when first_day is
@@ -381,12 +395,22 @@ func (m *MsgSetCaretaker) PrivateBundles() []*shieldedtypes.Bundle {
 // PrivateFee implements PrivateMsg: the fee bundle's uerth balance.
 func (m *MsgSetCaretaker) PrivateFee() uint64 { return shieldedtypes.FeeBundleFee(&m.Fee) }
 
-// SighashFields implements PrivateMsg: option_id then percent, per entry.
+// SighashFields implements PrivateMsg: option_id then percent per entry,
+// followed by membership root, nullifier and max_predecessor.
 func (m *MsgSetCaretaker) SighashFields(address.Codec) ([]fr.Element, error) {
-	extra := make([]fr.Element, 0, 2*len(m.Percentages))
+	root, err := Field("membership root", m.Membership.Root)
+	if err != nil {
+		return nil, err
+	}
+	nf, err := Field("membership nullifier", m.Membership.Nullifier)
+	if err != nil {
+		return nil, err
+	}
+	extra := make([]fr.Element, 0, 2*len(m.Percentages)+3)
 	for _, w := range m.Percentages {
 		extra = append(extra, privacy.U64(w.OptionId), privacy.U64(w.Percent))
 	}
+	extra = append(extra, root, nf, privacy.U64(m.MaxPredecessor))
 	return extra, nil
 }
 
@@ -429,9 +453,18 @@ func (m *MsgBindHandle) ShieldedAddress() (privacy.ShieldedAddress, bool, error)
 }
 
 // SighashFields implements PrivateMsg: Bytes(handle), owner_pk,
-// Bytes(ek_pub) (Bytes of nothing, 0 and Bytes of nothing for a release).
+// Bytes(ek_pub) (Bytes of nothing, 0 and Bytes of nothing for a release),
+// followed by membership root, nullifier and max_predecessor.
 func (m *MsgBindHandle) SighashFields(address.Codec) ([]fr.Element, error) {
 	a, ok, err := m.ShieldedAddress()
+	if err != nil {
+		return nil, err
+	}
+	root, err := Field("membership root", m.Membership.Root)
+	if err != nil {
+		return nil, err
+	}
+	nf, err := Field("membership nullifier", m.Membership.Nullifier)
 	if err != nil {
 		return nil, err
 	}
@@ -439,7 +472,7 @@ func (m *MsgBindHandle) SighashFields(address.Codec) ([]fr.Element, error) {
 	if ok {
 		ek = a.EKPub[:]
 	}
-	return []fr.Element{privacy.Bytes([]byte(m.Handle)), a.OwnerPK, privacy.Bytes(ek)}, nil
+	return []fr.Element{privacy.Bytes([]byte(m.Handle)), a.OwnerPK, privacy.Bytes(ek), root, nf, privacy.U64(m.MaxPredecessor)}, nil
 }
 
 // ValidateBasic checks everything that needs no state: a handle and an
@@ -504,10 +537,21 @@ func (m *MsgMoveCaretaker) PrivateBundles() []*shieldedtypes.Bundle {
 // PrivateFee implements PrivateMsg: the fee bundle's uerth balance.
 func (m *MsgMoveCaretaker) PrivateFee() uint64 { return shieldedtypes.FeeBundleFee(&m.Fee) }
 
-// SighashFields implements PrivateMsg: none (the move proof binds the
-// sighash; its nullifiers are its own public inputs).
+// SighashFields implements PrivateMsg: move root, old_nullifier, new_nullifier.
 func (m *MsgMoveCaretaker) SighashFields(address.Codec) ([]fr.Element, error) {
-	return nil, nil
+	root, err := Field("move root", m.Move.Root)
+	if err != nil {
+		return nil, err
+	}
+	oldNf, err := Field("move old_nullifier", m.Move.OldNullifier)
+	if err != nil {
+		return nil, err
+	}
+	newNf, err := Field("move new_nullifier", m.Move.NewNullifier)
+	if err != nil {
+		return nil, err
+	}
+	return []fr.Element{root, oldNf, newNf}, nil
 }
 
 // ValidateBasic checks everything that needs no state.
@@ -528,9 +572,22 @@ func (m *MsgMoveHandle) PrivateBundles() []*shieldedtypes.Bundle {
 // PrivateFee implements PrivateMsg: the fee bundle's uerth balance.
 func (m *MsgMoveHandle) PrivateFee() uint64 { return shieldedtypes.FeeBundleFee(&m.Fee) }
 
-// SighashFields implements PrivateMsg: Bytes(handle).
+// SighashFields implements PrivateMsg: Bytes(handle), move root, old_nullifier,
+// new_nullifier.
 func (m *MsgMoveHandle) SighashFields(address.Codec) ([]fr.Element, error) {
-	return []fr.Element{privacy.Bytes([]byte(m.Handle))}, nil
+	root, err := Field("move root", m.Move.Root)
+	if err != nil {
+		return nil, err
+	}
+	oldNf, err := Field("move old_nullifier", m.Move.OldNullifier)
+	if err != nil {
+		return nil, err
+	}
+	newNf, err := Field("move new_nullifier", m.Move.NewNullifier)
+	if err != nil {
+		return nil, err
+	}
+	return []fr.Element{privacy.Bytes([]byte(m.Handle)), root, oldNf, newNf}, nil
 }
 
 // ValidateBasic checks everything that needs no state.

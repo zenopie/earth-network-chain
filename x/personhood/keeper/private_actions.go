@@ -180,10 +180,13 @@ func (k Keeper) checkClaimDays(ctx context.Context, m *types.MsgClaimAnmlDays) (
 	if err != nil {
 		return ClaimDaysStatement{}, err
 	}
+	if m.FirstDay <= 1 {
+		return ClaimDaysStatement{}, errorsmod.Wrapf(types.ErrWrongDay, "claim from day %d", m.FirstDay)
+	}
 	return ClaimDaysStatement{
 		Scopes:        scopes,
 		Signal:        signal,
-		MaxActivation: (int64(m.FirstDay) - 1) * types.SecondsPerDay,
+		MaxActivation: (int64(m.FirstDay)-1)*types.SecondsPerDay - 1,
 	}, nil
 }
 

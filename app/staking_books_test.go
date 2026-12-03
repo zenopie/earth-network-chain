@@ -113,14 +113,23 @@ func fakeDelegateMsg(valoper string, amt uint64, label string) *sstypes.MsgDeleg
 	}
 }
 
-// fakeDelegate drives MsgDelegate's handler (ante faked) for amt uerth,
-// crediting exactly what it buys (the handler runs on the state it was
+// tryFakeDelegate runs MsgDelegate's ante action directly (proofs faked).
+func (e *stakeEnv) tryFakeDelegate(m *sstypes.MsgDelegate) (*sstypes.MsgDelegateResponse, error) {
+	res, err := sskeeper.NewActionHandler(e.app.ShieldedStakingKeeper).ExecutePrivateAction(e.fakeAuthorized(m), m, nil)
+	if err != nil {
+		return nil, err
+	}
+	return res.(*sstypes.MsgDelegateResponse), nil
+}
+
+// fakeDelegate drives MsgDelegate's ante action (proofs faked) for amt uerth,
+// crediting exactly what it buys (the action runs on the state it was
 // quoted on: no margin needed).
 func (e *stakeEnv) fakeDelegate(val sdk.ValAddress, amt uint64, label string) *sstypes.MsgDelegateResponse {
 	m := fakeDelegateMsg(e.valoper(val), amt, label)
 	m.Derth = e.exactDerth(val, amt)
 	m.Vintage = e.app.ShieldedStakingKeeper.CurrentVintage(e.ctx()) // a delegation credits the current vintage
-	res, err := sskeeper.NewMsgServerImpl(e.app.ShieldedStakingKeeper).Delegate(e.fakeAuthorized(m), m)
+	res, err := e.tryFakeDelegate(m)
 	require.NoError(e.t, err)
 	return res
 }
@@ -248,7 +257,7 @@ func TestMinDelegation(t *testing.T) {
 	v, _ := e.createValidator(1)
 	e.next(5 * time.Second)
 	m := fakeDelegateMsg(e.valoper(v), uint64(ssErth)-1, "dust")
-	_, err := sskeeper.NewMsgServerImpl(e.app.ShieldedStakingKeeper).Delegate(e.fakeAuthorized(m), m)
+	_, err := e.tryFakeDelegate(m)
 	require.ErrorContains(t, err, "at least")
 	_, err = sskeeper.NewActionHandler(e.app.ShieldedStakingKeeper).CheckPrivateAction(e.ctx(), m)
 	require.ErrorContains(t, err, "at least")
@@ -382,7 +391,7 @@ func TestOrphanBackingNotCaptured(t *testing.T) {
 	require.True(t, s.IsZero())
 	require.True(t, b.IsPositive(), "rewards accrued after the last notes were minted")
 	m := fakeDelegateMsg(e.valoper(v), uint64(ssErth), "late")
-	_, err = srv.Delegate(e.fakeAuthorized(m), m)
+	_, err = e.tryFakeDelegate(m)
 	require.ErrorContains(t, err, "settling")
 
 	e.next(25 * time.Hour) // the epoch end settles the book
@@ -548,7 +557,7 @@ func TestDonationInflationHarmless(t *testing.T) {
 	require.True(t, b.GT(math.NewInt(1000)))
 
 	m := fakeDelegateMsg(e.valoper(v), uint64(100*ssErth), "victim")
-	_, err = srv.Delegate(e.fakeAuthorized(m), m)
+	_, err = e.tryFakeDelegate(m)
 	require.ErrorContains(t, err, "less than the minimum")
 	// a delegation that mints enough loses under a millionth to rounding
 	big := b.MulRaw(ssErth).Add(b).Uint64()

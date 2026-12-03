@@ -268,10 +268,8 @@ const noBound = personhoodtypes.NoBound
 func (e *phEnv) prove(name string, msg shieldedtypes.PrivateMsg, f *shieldedtest.Plan, m *member) {
 	e.t.Helper()
 	ac := e.app.AuthKeeper.AddressCodec()
-	signal, err := shieldedtypes.Sighash(msg, shieldedtest.ChainID, phTx, ac)
-	require.NoError(e.t, err)
-	require.NoError(e.t, shieldedtest.ProveMsg(msg, shieldedtest.ChainID, phTx, ac, []*shieldedtest.Plan{f}, e.actions.TryProve), name)
 	if m == nil {
+		require.NoError(e.t, shieldedtest.ProveMsg(msg, shieldedtest.ChainID, phTx, ac, []*shieldedtest.Plan{f}, e.actions.TryProve), name)
 		return
 	}
 	r := personhoodtest.Registrations[m.reg]
@@ -287,29 +285,40 @@ func (e *phEnv) prove(name string, msg shieldedtypes.PrivateMsg, f *shieldedtest
 	w := personhoodtest.Membership{
 		IDSecret: r.IDSecret(), DscKey: dsc, Country: privacy.CountryField(reg.Country), ActivatedAt: uint64(reg.ActivatedAt),
 		PredecessorAt: uint64(reg.PredecessorAt),
-		LeafIndex:     reg.LeafIndex, Root: root, Siblings: sib, Scope: m.scope, Signal: signal,
+		LeafIndex:     reg.LeafIndex, Root: root, Siblings: sib, Scope: m.scope,
 		ExcludedDsc: m.excluded, ExcludedCountry: m.excludedCountry,
 		MaxActivation: personhoodtypes.BoundInput(m.maxAct), MaxPredecessor: personhoodtypes.BoundInput(m.maxPred),
 	}
+	nf := w.Nullifier()
+	mem := personhoodtypes.Membership{Root: privacy.FieldBytes(root), Nullifier: privacy.FieldBytes(nf)}
+	setMem := func(mp personhoodtypes.Membership) {
+		switch x := msg.(type) {
+		case *personhoodtypes.MsgSetCaretaker:
+			x.Membership = mp
+		case *personhoodtypes.MsgBindHandle:
+			x.Membership = mp
+		case *assemblytypes.MsgVoteProposal:
+			x.Membership = mp
+		case *assemblytypes.MsgProposeRemoval:
+			x.Membership = mp
+		case *assemblytypes.MsgVoteRemoval:
+			x.Membership = mp
+		default:
+			e.t.Fatalf("no membership on %T", msg)
+		}
+	}
+	// Populate root and nullifier before Sighash/ProveMsg so the fee bundle
+	// binds the membership proof's identity inputs.
+	setMem(mem)
+	signal, err := shieldedtypes.Sighash(msg, shieldedtest.ChainID, phTx, ac)
+	require.NoError(e.t, err)
+	require.NoError(e.t, shieldedtest.ProveMsg(msg, shieldedtest.ChainID, phTx, ac, []*shieldedtest.Plan{f}, e.actions.TryProve), name)
+	w.Signal = signal
 	mt, mpub := w.Witness()
 	mproof, err := e.prover.Proof(name+".membership", "membership", mt, mpub)
 	require.NoError(e.t, err, name)
-	nf := w.Nullifier()
-	mem := personhoodtypes.Membership{Proof: mproof, Root: privacy.FieldBytes(root), Nullifier: privacy.FieldBytes(nf)}
-	switch x := msg.(type) {
-	case *personhoodtypes.MsgSetCaretaker:
-		x.Membership = mem
-	case *personhoodtypes.MsgBindHandle:
-		x.Membership = mem
-	case *assemblytypes.MsgVoteProposal:
-		x.Membership = mem
-	case *assemblytypes.MsgProposeRemoval:
-		x.Membership = mem
-	case *assemblytypes.MsgVoteRemoval:
-		x.Membership = mem
-	default:
-		e.t.Fatalf("no membership on %T", msg)
-	}
+	mem.Proof = mproof
+	setMem(mem)
 }
 
 // unverified is f's fee bundle with placeholder proofs and binding
@@ -463,6 +472,15 @@ func (e *phEnv) moveHandle(name, reg, handle, to string) *personhoodtypes.MsgMov
 // under msg's sighash.
 func (e *phEnv) proveMove(name string, msg shieldedtypes.PrivateMsg, f *shieldedtest.Plan, reg, to string, scope fr.Element, mv *personhoodtypes.MoveProof) {
 	e.t.Helper()
+	tree := e.identityTree()
+	root, err := tree.Root()
+	require.NoError(e.t, err)
+	from := personhoodtest.Registrations[reg]
+	succ := personhoodtest.Registrations[to]
+	mw := personhoodtest.Move{OldSecret: from.IDSecret(), NewSecret: succ.IDSecret(), Scope: scope}
+	mv.Root = privacy.FieldBytes(root)
+	mv.OldNullifier = privacy.FieldBytes(mw.OldNullifier())
+	mv.NewNullifier = privacy.FieldBytes(mw.NewNullifier())
 	ac := e.app.AuthKeeper.AddressCodec()
 	signal, err := shieldedtypes.Sighash(msg, shieldedtest.ChainID, phTx, ac)
 	require.NoError(e.t, err)
@@ -916,10 +934,9 @@ func TestPrivatePersonhood(t *testing.T) {
 	// The proof binds its msg's sighash: carried by another msg (a fee
 	// bundle proven for that msg) it does not verify.
 	f := e.feeFor("move-handle/rebound")
-	rebound := &personhoodtypes.MsgMoveHandle{Fee: e.bundle(f), Handle: "amy"}
+	rebound := &personhoodtypes.MsgMoveHandle{Fee: e.bundle(f), Handle: "amy", Move: mv.Move}
 	require.NoError(t, shieldedtest.ProveMsg(rebound, shieldedtest.ChainID, phTx, e.app.AuthKeeper.AddressCodec(),
 		[]*shieldedtest.Plan{f}, e.actions.TryProve))
-	rebound.Move = mv.Move
 	res = e.checkTx(e.tx(rebound))
 	require.Equal(t, personhoodtypes.ErrInvalidMove.ABCICode(), res.Code, res.Log)
 	// Nor does the split's move proof (another scope) move the handle.

@@ -178,15 +178,47 @@ func (k Keeper) retirePolShares(ctx context.Context, b types.PolBurn, slice math
 	if err != nil {
 		return sdk.Coin{}, sdk.Coin{}, types.ErrInsufficientPool.Wrapf("pool %d: %s", b.PoolId, err)
 	}
+	tokAmt, err := mulDiv(slice, pool.ReserveToken.Amount, total)
+	if err != nil {
+		return sdk.Coin{}, sdk.Coin{}, types.ErrInsufficientPool.Wrapf("pool %d: %s", b.PoolId, err)
+	}
 	outErth := sdk.NewCoin(pool.ReserveErth.Denom, erthAmt)
-	outToken := sdk.NewCoin(pool.ReserveToken.Denom, math.ZeroInt())
+	outToken := sdk.NewCoin(pool.ReserveToken.Denom, tokAmt)
+
+	// Always withdraw BOTH sides proportionally from the pool reserves so
+	// burning POL shares never donates bridged ReserveToken equity to external
+	// LPs. For BurnToken == true (ANML/ERTH) both sides are destroyed; for
+	// BurnToken == false (the auction pool) outToken is swapped back into the
+	// pool for ERTH which is then burned (or routed to the community pool if
+	// this final tranche emptied the pool with no external LPs remaining).
+	pool.ReserveErth = pool.ReserveErth.Sub(outErth)
+	pool.ReserveToken = pool.ReserveToken.Sub(outToken)
+
+	burnErth := outErth
+	burnToken := sdk.NewCoin(pool.ReserveToken.Denom, math.ZeroInt())
 	if b.BurnToken {
-		if outToken.Amount, err = mulDiv(slice, pool.ReserveToken.Amount, total); err != nil {
-			return sdk.Coin{}, sdk.Coin{}, types.ErrInsufficientPool.Wrapf("pool %d: %s", b.PoolId, err)
+		burnToken = outToken
+	} else if outToken.Amount.IsPositive() {
+		if pool.ReserveErth.Amount.IsPositive() && pool.ReserveToken.Amount.IsPositive() {
+			params, err := k.Params.Get(ctx)
+			if err != nil {
+				return sdk.Coin{}, sdk.Coin{}, err
+			}
+			hop := swapTokenForHub(pool.ReserveErth.Amount, pool.ReserveToken.Amount, outToken.Amount, params.SwapFee)
+			pool.ReserveErth = sdk.NewCoin(pool.ReserveErth.Denom, hop.newReserveErth)
+			pool.ReserveToken = sdk.NewCoin(pool.ReserveToken.Denom, hop.newReserveToken)
+			buybackBurn := hop.amountOut.Add(hop.burnErth)
+			burnErth = burnErth.Add(sdk.NewCoin(pool.ReserveErth.Denom, buybackBurn))
+		} else if k.communityPoolSink != nil && *k.communityPoolSink != nil {
+			if err := (*k.communityPoolSink)(ctx, sdk.NewCoins(outToken)); err != nil {
+				return sdk.Coin{}, sdk.Coin{}, err
+			}
+		} else {
+			burnToken = outToken
 		}
 	}
 
-	burn := sdk.NewCoins(sdk.NewCoin(types.LPShareDenom(b.PoolId), slice), outErth, outToken)
+	burn := sdk.NewCoins(sdk.NewCoin(types.LPShareDenom(b.PoolId), slice), burnErth, burnToken)
 	if err := k.bankKeeper.BurnCoins(ctx, types.ModuleName, burn); err != nil {
 		return sdk.Coin{}, sdk.Coin{}, err
 	}
@@ -194,15 +226,16 @@ func (k Keeper) retirePolShares(ctx context.Context, b types.PolBurn, slice math
 	// the pool, not supply — every withdrawal does the same — and totalling them
 	// alongside the assets would inflate the figure with an accounting entry.
 	if err := k.burnRecorder.RecordBurn(ctx, earthtypes.SourcePolRetire,
-		sdk.NewCoins(outErth, outToken)); err != nil {
+		sdk.NewCoins(burnErth, burnToken)); err != nil {
 		return sdk.Coin{}, sdk.Coin{}, err
 	}
 
-	pool.ReserveErth = pool.ReserveErth.Sub(outErth)
-	pool.ReserveToken = pool.ReserveToken.Sub(outToken)
 	if err := k.SetPool(ctx, b.PoolId, pool); err != nil {
 		return sdk.Coin{}, sdk.Coin{}, err
 	}
+	if err := k.reclampPoolVolume(ctx, &pool); err != nil {
+		return sdk.Coin{}, sdk.Coin{}, err
+	}
 
-	return outErth, outToken, nil
+	return burnErth, burnToken, nil
 }

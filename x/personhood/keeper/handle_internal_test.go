@@ -175,7 +175,7 @@ func TestHandlePredecessorAndMove(t *testing.T) {
 	addr := personhoodtest.ShieldedAddress("A")
 	claim := func(nf []byte, h string, maxPred int64) error {
 		_, err := k.handleStatement(ctx, &types.MsgBindHandle{Fee: feeStub(), Handle: h, Address: addr.Encode(),
-			MaxPredecessor: uint64(maxPred), Membership: types.Membership{Nullifier: nf}})
+			MaxPredecessor: uint64(maxPred), Membership: types.Membership{Root: privacy.FieldBytes(privacy.U64(1)), Nullifier: nf}})
 		return err
 	}
 	require.NoError(t, claim(nfA, "alice", 0), "a fresh registrant claims at once")
@@ -214,9 +214,10 @@ func TestRenewalPeriodNeedsTheClaimBound(t *testing.T) {
 	nfA := privacy.FieldBytes(privacy.U64(1))
 	nfB := privacy.FieldBytes(privacy.U64(2))
 	addr := personhoodtest.ShieldedAddress("A")
+	root := privacy.FieldBytes(privacy.U64(1))
 	bind := func(c sdk.Context, nf []byte, h string, maxPred int64) error {
 		_, err := k.handleStatement(c, &types.MsgBindHandle{Fee: feeStub(), Handle: h, Address: addr.Encode(),
-			MaxPredecessor: uint64(maxPred), Membership: types.Membership{Nullifier: nf}})
+			MaxPredecessor: uint64(maxPred), Membership: types.Membership{Root: root, Nullifier: nf}})
 		return err
 	}
 	at := func(dt int64) sdk.Context { return ctx.WithBlockTime(time.Unix(ctx.BlockTime().Unix()+dt, 0)) }
@@ -259,7 +260,7 @@ func TestLapsedUnsweptSplitNeedsTheBound(t *testing.T) {
 	split := []allocationtypes.AllocationWeight{{OptionId: 1, Percent: 100}}
 	require.NoError(t, k.setCaretakerVote(ctx, nf, split, now+1000))
 	m := &types.MsgSetCaretaker{Fee: feeStub(), MaxPredecessor: uint64(types.NoBound), Percentages: split,
-		Membership: types.Membership{Nullifier: nf}}
+		Membership: types.Membership{Root: privacy.FieldBytes(privacy.U64(1)), Nullifier: nf}}
 	_, err := k.caretakerStatement(ctx, m)
 	require.NoError(t, err, "live: refresh unbounded")
 	lapsed := ctx.WithBlockTime(time.Unix(now+1000, 0))

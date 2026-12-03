@@ -285,6 +285,9 @@ func (k Keeper) payoutUnbonding(ctx context.Context, entry types.LpUnbonding, bu
 	if err := k.SetPool(ctx, entry.PoolId, pool); err != nil {
 		return 0, err
 	}
+	if err := k.reclampPoolVolume(ctx, &pool); err != nil {
+		return 0, err
+	}
 
 	// A dust position can round both legs to zero. The shares are burned and the
 	// entry cleared regardless, so it cannot sit in the queue being retried every

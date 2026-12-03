@@ -435,7 +435,7 @@ func TestVintageBoundaryGrace(t *testing.T) {
 	dm := fakeDelegateMsg(e.valoper(vA), uint64(ssErth), "late-delegate")
 	dm.Derth, dm.Vintage = e.exactDerth(vA, dm.Amount), feb
 	febA := e.vsupply(vA, feb)
-	_, err := e.stakeSrv().Delegate(e.fakeAuthorized(dm), dm)
+	_, err := e.tryFakeDelegate(dm)
 	require.NoError(t, err)
 	require.Equal(t, febA.Add(math.NewIntFromUint64(dm.Derth)), e.vsupply(vA, feb), "lands in February")
 	// A redelegation whose credit lane proved B's February asset.
@@ -477,7 +477,7 @@ func TestVintageBoundaryGrace(t *testing.T) {
 	e.toTime(sstypes.VintageStart(mar).Add(sstypes.VintageGraceSeconds*time.Second + time.Minute))
 	dm2 := fakeDelegateMsg(e.valoper(vA), uint64(ssErth), "too-late")
 	dm2.Derth, dm2.Vintage = e.exactDerth(vA, dm2.Amount), feb
-	_, err = e.stakeSrv().Delegate(e.fakeAuthorized(dm2), dm2)
+	_, err = e.tryFakeDelegate(dm2)
 	require.ErrorIs(t, err, sstypes.ErrVintage)
 	late := e.fakeCheckInMsg(vA, jan, 1, "too-late")
 	late.CreditVintage = feb

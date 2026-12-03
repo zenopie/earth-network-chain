@@ -33,7 +33,11 @@ type Keeper struct {
 	// shielded is the shielded pool, for the note paths (note_paths.go). Nil
 	// in unit tests that never reach them.
 	shielded types.ShieldedKeeper
-	Pool     collections.Map[uint64, types.Pool]
+	// communityPoolSink routes leftover non-hub/bridged assets (e.g. from an
+	// emptied auction pool or residue) to the community pool instead of burning
+	// them. Pointer to func so every copy of the keeper shares registration.
+	communityPoolSink *func(context.Context, sdk.Coins) error
+	Pool              collections.Map[uint64, types.Pool]
 	PoolSeq  collections.Sequence
 	// PoolByToken indexes the spoke token denom to its pool id (one pool per token).
 	PoolByToken collections.Map[string, uint64]
@@ -103,8 +107,9 @@ func NewKeeper(
 		authority:     authority,
 		bankKeeper:    bankKeeper,
 		stakingKeeper: stakingKeeper,
-		burnRecorder:  burnRecorder,
-		shielded:      shielded,
+		burnRecorder:      burnRecorder,
+		shielded:          shielded,
+		communityPoolSink: new(func(context.Context, sdk.Coins) error),
 
 		Params:      collections.NewItem(sb, types.ParamsKey, "params", codec.CollValue[types.Params](cdc)),
 		Pool:        collections.NewMap(sb, types.PoolKey, "pool", collections.Uint64Key, codec.CollValue[types.Pool](cdc)),
@@ -162,6 +167,14 @@ func NewKeeper(
 	k.Schema = schema
 
 	return k
+}
+
+// RegisterCommunityPoolSink wires a sink (x/distribution.FundCommunityPool)
+// for leftover non-hub assets when an auction pool or empty pool clears.
+func (k Keeper) RegisterCommunityPoolSink(fn func(context.Context, sdk.Coins) error) {
+	if k.communityPoolSink != nil {
+		*k.communityPoolSink = fn
+	}
 }
 
 // GetAuthority returns the module's authority.

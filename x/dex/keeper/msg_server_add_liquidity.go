@@ -221,17 +221,30 @@ func matchPair(a, b sdk.Coin, erthDenom, tokenDenom string) (erth, token sdk.Coi
 	}
 }
 
-// burnResidue destroys an empty pool's leftover reserves and zeroes them.
+// burnResidue clears an empty pool's leftover reserves and zeroes them.
+// Hub ERTH is burned; non-hub spoke tokens are routed to the community pool
+// when wired so bridged IBC assets are never destroyed.
 func (k Keeper) burnResidue(ctx context.Context, pool *types.Pool) error {
-	residue := sdk.NewCoins(pool.ReserveErth, pool.ReserveToken)
-	if residue.IsZero() {
-		return nil
+	burnCoins := sdk.NewCoins()
+	if pool.ReserveErth.IsPositive() {
+		burnCoins = burnCoins.Add(pool.ReserveErth)
 	}
-	if err := k.bankKeeper.BurnCoins(ctx, types.ModuleName, residue); err != nil {
-		return err
+	if pool.ReserveToken.IsPositive() {
+		if k.communityPoolSink != nil && *k.communityPoolSink != nil {
+			if err := (*k.communityPoolSink)(ctx, sdk.NewCoins(pool.ReserveToken)); err != nil {
+				return err
+			}
+		} else {
+			burnCoins = burnCoins.Add(pool.ReserveToken)
+		}
 	}
-	if err := k.burnRecorder.RecordBurn(ctx, earthtypes.SourceDexResidue, residue); err != nil {
-		return err
+	if !burnCoins.IsZero() {
+		if err := k.bankKeeper.BurnCoins(ctx, types.ModuleName, burnCoins); err != nil {
+			return err
+		}
+		if err := k.burnRecorder.RecordBurn(ctx, earthtypes.SourceDexResidue, burnCoins); err != nil {
+			return err
+		}
 	}
 	pool.ReserveErth.Amount = math.ZeroInt()
 	pool.ReserveToken.Amount = math.ZeroInt()

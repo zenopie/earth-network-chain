@@ -311,6 +311,9 @@ func parseRSAKey(der []byte) (*big.Int, int, error) {
 	if _, err := asn1.Unmarshal(der, &pub); err != nil {
 		return nil, 0, fmt.Errorf("x509: bad RSA key: %w", err)
 	}
+	if pub.N == nil || pub.N.Sign() <= 0 || pub.E <= 0 {
+		return nil, 0, errors.New("x509: non-positive RSA modulus or exponent")
+	}
 	return pub.N, pub.E, nil
 }
 
@@ -357,7 +360,7 @@ func parseExplicitECParams(params cryptobyte.String) (*Curve, error) {
 		return nil, fmt.Errorf("x509: unsupported field type %s", fieldType)
 	}
 	p := new(big.Int)
-	if !fieldID.ReadASN1Integer(p) {
+	if !fieldID.ReadASN1Integer(p) || p.Sign() <= 0 {
 		return nil, errors.New("x509: bad field prime")
 	}
 	// curve SEQUENCE { a OCTET STRING, b OCTET STRING, seed BIT STRING OPTIONAL }
@@ -384,7 +387,7 @@ func parseExplicitECParams(params cryptobyte.String) (*Curve, error) {
 	gy := new(big.Int).SetBytes(base[1+byteLen:])
 	// order INTEGER
 	n := new(big.Int)
-	if !ec.ReadASN1Integer(n) {
+	if !ec.ReadASN1Integer(n) || n.Sign() <= 0 {
 		return nil, errors.New("x509: bad order")
 	}
 	// Cofactor, optional. Every supported curve has cofactor 1.

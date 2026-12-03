@@ -30,7 +30,8 @@ func (k msgServer) StartLiquidityAuction(ctx context.Context, msg *types.MsgStar
 		return nil, errorsmod.Wrapf(types.ErrInvalidSigner, "invalid authority; expected %s, got %s", expected, msg.Authority)
 	}
 
-	if msg.DurationSeconds <= 0 {
+	now := sdk.UnwrapSDKContext(ctx).BlockTime().Unix()
+	if msg.DurationSeconds <= 0 || msg.DurationSeconds > 365*86400 || msg.DurationSeconds > (1<<63-1)-now {
 		return nil, types.ErrAuctionDuration
 	}
 	if err := sdk.ValidateDenom(msg.BidDenom); err != nil {

@@ -13,6 +13,8 @@ import (
 
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
+	shieldedkeeper "github.com/earth-network/earth/x/shielded/keeper"
+	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
 	"github.com/earth-network/earth/x/shieldedstaking/types"
 )
 
@@ -47,11 +49,21 @@ func (k msgServer) UpdateParams(ctx context.Context, req *types.MsgUpdateParams)
 // earning from the same block, a delegation shares in no reward it did not
 // earn. A validator that cannot take a delegation now (bondNow) queues it
 // for the epoch end, as rewards are.
-func (k msgServer) Delegate(goCtx context.Context, m *types.MsgDelegate) (*types.MsgDelegateResponse, error) {
-	ctx, err := k.authorized(goCtx, m)
+// Delegate returns what the private ante's run of the delegation did.
+func (k msgServer) Delegate(ctx context.Context, m *types.MsgDelegate) (*types.MsgDelegateResponse, error) {
+	res, executed, err := shieldedkeeper.AuthorizedResult(ctx, m)
 	if err != nil {
 		return nil, err
 	}
+	r, ok := res.(*types.MsgDelegateResponse)
+	if !executed || !ok {
+		return nil, shieldedtypes.ErrUnauthorized.Wrap("the delegation was not executed by the private ante")
+	}
+	return r, nil
+}
+
+// executeDelegate runs a private delegation atomically inside the private ante.
+func (k Keeper) executeDelegate(ctx sdk.Context, m *types.MsgDelegate) (*types.MsgDelegateResponse, error) {
 	if err := k.checkDelegate(ctx, m); err != nil {
 		return nil, err
 	}

@@ -472,22 +472,28 @@ func (k msgServer) Redelegate(ctx context.Context, m *types.MsgRedelegate) (*typ
 	return r, nil
 }
 
-// ExecutesInAnte: a redelegation runs atomically with its spend. Its credit is
-// priced against both books' live rates and x/staking's Unbond and Delegate,
-// all of which can change between CheckTx and the block, so a refusal costs
-// nothing.
+// ExecutesInAnte: both redelegations and delegations run atomically with
+// their shielded spend so any failure (live-rate drift, x/staking refusal, or
+// event-size cap) rolls back the entire spend rather than stranding principal.
 func (h ActionHandler) ExecutesInAnte(msg shieldedtypes.PrivateMsg) bool {
-	_, ok := msg.(*types.MsgRedelegate)
-	return ok
+	switch msg.(type) {
+	case *types.MsgRedelegate, *types.MsgDelegate:
+		return true
+	default:
+		return false
+	}
 }
 
-// ExecutePrivateAction runs a redelegation for the ante.
+// ExecutePrivateAction runs a redelegation or delegation for the ante.
 func (h ActionHandler) ExecutePrivateAction(ctx sdk.Context, msg shieldedtypes.PrivateMsg, _ any) (any, error) {
-	m, ok := msg.(*types.MsgRedelegate)
-	if !ok {
+	switch m := msg.(type) {
+	case *types.MsgRedelegate:
+		return h.k.executeRedelegate(ctx, m)
+	case *types.MsgDelegate:
+		return h.k.executeDelegate(ctx, m)
+	default:
 		return nil, errorsmod.Wrapf(types.ErrInvalidMsg, "%T does not run in the ante", msg)
 	}
-	return h.k.executeRedelegate(ctx, m)
 }
 
 // prepareRedelegationSlash runs as a slash of src begins (x/staking's

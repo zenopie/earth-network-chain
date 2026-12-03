@@ -206,10 +206,10 @@ func capResult(h baseapp.MsgServiceHandler) baseapp.MsgServiceHandler {
 			// Neither a tx nor a metered EndBlock: the per-msg cap alone.
 			return res, nil
 		case m.endBlock:
-			m.bytes += n
-			if m.bytes > maxEndBlockResultBytes {
-				return nil, sdkerrors.ErrTxTooLarge.Wrapf("proposal msgs of this block have %d result bytes, over the %d-byte limit", m.bytes, maxEndBlockResultBytes)
+			if m.bytes+n > maxEndBlockResultBytes {
+				return nil, sdkerrors.ErrTxTooLarge.Wrapf("proposal msgs of this block have %d result bytes, over the %d-byte limit", m.bytes+n, maxEndBlockResultBytes)
 			}
+			m.bytes += n
 			return res, nil
 		}
 		m.bytes += n

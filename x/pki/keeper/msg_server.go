@@ -67,6 +67,11 @@ func (k msgServer) RevokeDsc(ctx context.Context, req *types.MsgRevokeDsc) (*typ
 	if err != nil {
 		return nil, types.ErrInvalidCert.Wrap(err.Error())
 	}
+	if _, placed, err := k.Keeper.DscIssuerCountry(ctx, req.CertificateDer); err != nil {
+		return nil, err
+	} else if !placed {
+		return nil, types.ErrNoIssuerCsca.Wrap("certificate does not chain to any CSCA in the trust store")
+	}
 	if err := k.Keeper.RevokeDsc(ctx, cert.PublicKey); err != nil {
 		return nil, err
 	}

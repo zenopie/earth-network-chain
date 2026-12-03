@@ -91,7 +91,7 @@ func (k Keeper) revocations(ctx context.Context, proposal v1.Proposal) ([]revoca
 	revokeDsc := sdk.MsgTypeURL(&pkitypes.MsgRevokeDsc{})
 	revokeCsca := sdk.MsgTypeURL(&pkitypes.MsgRevokeCsca{})
 	var out []revocation
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	revocationMsgs, otherMsgs := 0, 0
 	for _, m := range proposal.Messages {
 		if m == nil {
@@ -120,16 +120,20 @@ func (k Keeper) revocations(ctx context.Context, proposal v1.Proposal) ([]revoca
 				continue
 			}
 			b := c.Bytes()
-			if seen[string(b[:])] {
-				continue
-			}
-			seen[string(b[:])] = true
 			r := revocation{dsc: append([]byte(nil), b[:]...), placed: true}
 			if k.pki != nil {
 				if r.country, r.placed, err = k.pki.DscIssuerCountry(ctx, msg.CertificateDer); err != nil {
 					return nil, "", err
 				}
 			}
+			if idx, ok := seen[string(b[:])]; ok {
+				// Never let an unverified copy shadow a verified copy of the same key.
+				if !out[idx].placed && r.placed {
+					out[idx] = r
+				}
+				continue
+			}
+			seen[string(b[:])] = len(out)
 			out = append(out, r)
 		case revokeCsca:
 			var msg pkitypes.MsgRevokeCsca
@@ -198,7 +202,7 @@ func classify(revs []revocation) types.ProposalSubjects {
 	countries := map[string]bool{}
 	for _, r := range revs {
 		if !r.placed {
-			continue
+			return types.ProposalSubjects{Refusal: "an unverified DSC revocation among several; revoke it in a proposal of its own"}
 		}
 		if cf := privacy.CountryField(r.country); cf.IsZero() {
 			return types.ProposalSubjects{Refusal: "a revocation of unknown country among several; revoke it in a proposal of its own"}

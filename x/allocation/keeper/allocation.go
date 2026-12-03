@@ -277,7 +277,12 @@ func (k Keeper) settleTo(ctx context.Context, stream types.StreamId, now int64) 
 			return err
 		}
 		if total.IsPositive() {
-			reward := math.NewInt(types.EmissionPerSecond).MulRaw(now - last).QuoRaw(int64(time.Second))
+			elapsed := now - last
+			const maxAccrualNanos = int64(24 * time.Hour)
+			if elapsed > maxAccrualNanos {
+				elapsed = maxAccrualNanos
+			}
+			reward := math.NewInt(types.EmissionPerSecond).MulRaw(elapsed).QuoRaw(int64(time.Second))
 			if reward.IsPositive() {
 				idx, err := k.getRewardIndex(ctx, stream)
 				if err != nil {

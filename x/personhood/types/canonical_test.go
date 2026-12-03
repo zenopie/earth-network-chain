@@ -14,11 +14,12 @@ import (
 // an address, a release neither.
 func TestHandleAddressCanonical(t *testing.T) {
 	addr := privacy.ShieldedAddress{OwnerPK: privacy.U64(7)}.Encode()
-	_, err := (&MsgBindHandle{Handle: "alice", Address: strings.ToUpper(addr)}).SighashFields(nil)
+	mem := Membership{Root: make([]byte, 32), Nullifier: make([]byte, 32)}
+	_, err := (&MsgBindHandle{Handle: "alice", Address: strings.ToUpper(addr), Membership: mem}).SighashFields(nil)
 	require.ErrorContains(t, err, "canonical")
-	f, err := (&MsgBindHandle{Handle: "alice", Address: addr}).SighashFields(nil)
+	f, err := (&MsgBindHandle{Handle: "alice", Address: addr, Membership: mem}).SighashFields(nil)
 	require.NoError(t, err)
-	require.Len(t, f, 3)
+	require.Len(t, f, 6)
 	require.ErrorContains(t, (&MsgBindHandle{Handle: "alice"}).ValidateBasic(), "a bind names a handle and an address")
 	require.ErrorContains(t, (&MsgBindHandle{Address: addr}).ValidateBasic(), "a bind names a handle and an address")
 	require.ErrorContains(t, (&MsgBindHandle{Handle: "Alice", Address: addr}).ValidateBasic(), "only a-z")

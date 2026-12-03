@@ -105,6 +105,12 @@ func (k Keeper) TwapObservation(ctx context.Context, tokenDenom string) (cumulat
 	if err != nil {
 		return math.LegacyDec{}, math.LegacyDec{}, 0, errorsmod.Wrapf(types.ErrPoolNotFound, "no pool for %s", tokenDenom)
 	}
+	if err := k.settlePoolRewards(ctx, pool.PoolId, &pool); err != nil {
+		return math.LegacyDec{}, math.LegacyDec{}, 0, err
+	}
+	if err := k.SetPool(ctx, pool.PoolId, pool); err != nil {
+		return math.LegacyDec{}, math.LegacyDec{}, 0, err
+	}
 	price, ok := spotPrice(pool)
 	if !ok {
 		return math.LegacyDec{}, math.LegacyDec{}, 0, errorsmod.Wrapf(types.ErrInsufficientPool, "pool for %s has no price", tokenDenom)

@@ -49,8 +49,16 @@ type Upgrade struct {
 //
 // earth-2 launched from a fresh genesis on v1.3.1; every earlier upgrade
 // belongs to the chains it replaced.
+// UpgradeV1_5_0 bundles the post-v1.4.0 security and protocol fixes: atomic
+// MsgDelegate execution in the private ante, proof identity binding in
+// SighashFields across x/personhood and x/assembly, revocation exclusion
+// hardening, auction POL buyback-and-burn, LP volume depth re-clamping,
+// snapshot supply preservation, and halt-emission accrual caps.
+const UpgradeV1_5_0 = "v1.5.0"
+
 var Upgrades = []Upgrade{
 	{Name: UpgradeV1_4_0, CreateHandler: v1_4_0Handler},
+	{Name: UpgradeV1_5_0, CreateHandler: defaultUpgradeHandler},
 }
 
 // setupUpgrades registers the upgrade handlers and, if the node is restarting
