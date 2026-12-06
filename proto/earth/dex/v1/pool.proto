@@ -60,7 +60,7 @@ message PolBurn {
   // the base of the straight line and never changes, so the amount retired is
   // total_shares * elapsed / duration_seconds -- a target computed from the
   // clock rather than accumulated per block. Chain halts and variable block
-  // times therefore cannot make the schedule drift off its ten-year end date.
+  // times therefore cannot make the schedule drift off its five-year end date.
   string total_shares = 2 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
@@ -89,12 +89,11 @@ message PolBurn {
   // both are destroyed and the pool unwinds evenly to nothing.
   //
   // False for the auction pool, whose spoke side is a bridged asset the chain
-  // cannot recreate. Its ERTH is burned and the spoke asset is left in the
-  // reserve, which walks the pool's price up and invites arbitrageurs to sell
-  // ERTH in and take the spoke asset out. The effect is that the auction's
-  // proceeds are spent buying ERTH off the market, and the ERTH they buy is
-  // burned by the tranches that follow. The protocol never gets a treasury it
-  // could spend, because a protocol swap against its own pool cannot move the
-  // spoke asset out -- only an outside buyer can.
+  // cannot recreate. Both sides of the retired slice are withdrawn
+  // proportionally from the reserves (so burning POL shares never donates spoke
+  // equity to external LPs), the withdrawn spoke asset is swapped back into the
+  // pool for ERTH, and all of the ERTH (original slice + swap output + swap fee
+  // burn) is destroyed. If the final tranche empties the pool with no external
+  // LPs remaining, the spoke remainder is routed to the community pool instead.
   bool burn_token = 6;
 }

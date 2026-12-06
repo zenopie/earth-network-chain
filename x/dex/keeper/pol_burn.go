@@ -33,9 +33,11 @@ import (
 // the same fraction, an ANML/ERTH tranche does not move the pool's price at all.
 //
 // The auction pool is the exception (burn_token = false). Its spoke side is a
-// bridged asset the chain cannot recreate, so only the ERTH is burned and the
-// spoke asset stays in the reserve. See PolBurn in pool.proto for why that ends
-// up spending the auction's proceeds on buying ERTH to burn.
+// bridged asset the chain cannot recreate, so each slice withdraws both sides
+// proportionally (never donating spoke equity to external LPs), swaps the
+// withdrawn spoke asset back into the pool for ERTH, and burns all of the ERTH
+// (or routes the spoke remainder to the community pool if no external LPs
+// remain). See PolBurn in pool.proto.
 
 // BurnDuePol advances every live retirement schedule to the current block time.
 //

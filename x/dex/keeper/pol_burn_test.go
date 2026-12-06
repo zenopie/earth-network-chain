@@ -295,9 +295,10 @@ func TestPolBurnCountsAssetsNotShares(t *testing.T) {
 }
 
 // TestPolBurnCountsOnlyErthWhenTheSpokeSurvives: the auction pool's spoke side
-// is a bridged asset the chain cannot recreate, so it stays in the reserve. The
-// counter has to agree — reporting a burn of an asset still sitting in the pool
-// would be the figure's most embarrassing failure.
+// is a bridged asset the chain cannot recreate, so the withdrawn spoke slice is
+// swapped back into the pool for ERTH and only ERTH is burned. The counter has
+// to agree — reporting a burn of an asset still sitting in the pool would be
+// the figure's most embarrassing failure.
 func TestPolBurnCountsOnlyErthWhenTheSpokeSurvives(t *testing.T) {
 	k, ctx, bank := initRewardFixture(t)
 	seedPol(t, k, ctx, bank, 1, 4_000_000, 1_000_000, false)

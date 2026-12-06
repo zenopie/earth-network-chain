@@ -167,7 +167,8 @@ func (k Keeper) settleAuction(ctx context.Context, a types.LiquidityAuction) err
 	// spent before there is anything to retire.
 	//
 	// burn_token is false: the spoke side is a bridged asset the chain cannot
-	// recreate, so only the ERTH is destroyed. See PolBurn in pool.proto.
+	// recreate, so each retired slice withdraws both sides, swaps the spoke
+	// back into the pool for ERTH, and burns the ERTH. See PolBurn in pool.proto.
 	if err := k.PolBurns.Set(ctx, poolID, types.PolBurn{
 		PoolId:          poolID,
 		TotalShares:     shareAmt,
