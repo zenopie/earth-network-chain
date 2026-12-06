@@ -114,10 +114,15 @@ func (k Keeper) assertVintages(ctx context.Context) error {
 		} else if has {
 			return true, types.ErrInvariant.Wrapf("vintage %d at %s holds supply and has retired", key.K2(), key.K1())
 		}
+		factor, err := k.vintageFactor(ctx, key.K1(), key.K2())
+		if err != nil {
+			return true, err
+		}
+		canon := s.MulRaw(int64(factor))
 		if c, ok := sums[key.K1()]; ok {
-			sums[key.K1()] = c.Add(s)
+			sums[key.K1()] = c.Add(canon)
 		} else {
-			sums[key.K1()] = s
+			sums[key.K1()] = canon
 		}
 		return false, nil
 	}); err != nil {
@@ -126,6 +131,9 @@ func (k Keeper) assertVintages(ctx context.Context) error {
 	books := map[string]bool{}
 	if err := k.Validators.Walk(ctx, nil, func(v string, vs types.ValidatorState) (bool, error) {
 		books[v] = true
+		if !isValidScale(vs.Scale) {
+			return true, types.ErrInvariant.Wrapf("%s: invalid scale %d", v, vs.Scale)
+		}
 		got, ok := sums[v]
 		if !ok {
 			got = math.ZeroInt()

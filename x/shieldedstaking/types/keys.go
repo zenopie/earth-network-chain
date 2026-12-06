@@ -234,6 +234,12 @@ var (
 	// MaxClearBeforeKey: the highest clear_before an accepted stake proof
 	// has named (a label with an earlier move_time may have cleared).
 	MaxClearBeforeKey = collections.NewPrefix(68)
+	// VintageScalesKey: (validator, vintage) -> immutable power-of-10 scale
+	// for that vintage's raw derth (absent means 1 for legacy vintages).
+	VintageScalesKey = collections.NewPrefix(69)
+	// ScaleCheckpointsKey: (validator, seq) -> book scale paired with
+	// SupplyCheckpoints (absent means 1).
+	ScaleCheckpointsKey = collections.NewPrefix(70)
 )
 
 // VintageRetireLimit caps the books one block of the monthly pass walks

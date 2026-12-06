@@ -59,6 +59,7 @@ const UpgradeV1_5_0 = "v1.5.0"
 var Upgrades = []Upgrade{
 	{Name: UpgradeV1_4_0, CreateHandler: v1_4_0Handler},
 	{Name: UpgradeV1_5_0, CreateHandler: defaultUpgradeHandler},
+	{Name: UpgradeV1_6_0, CreateHandler: v1_6_0Handler},
 }
 
 // setupUpgrades registers the upgrade handlers and, if the node is restarting

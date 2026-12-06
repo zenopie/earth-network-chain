@@ -676,6 +676,25 @@ func (k Keeper) settleSlash(ctx context.Context, src, dstoper string, before mat
 	// capped move's excess is not passed on) goes, one derth each, to the
 	// in-window moves owing most that still have retained value: rounding
 	// favours the book, not the movers (audit C-9).
+	base, err := k.baseVintage(ctx)
+	if err != nil {
+		return err
+	}
+	// Each move's vintage may have a coarser scale than the book's current
+	// scale (factor = bookScale / vintageScale >= 1). Convert each move's
+	// canonical debt into its vintage's raw derth units.
+	factors := make([]uint64, len(moves))
+	for i, o := range moves {
+		vin := o.mv.Vintage
+		if vin == 0 {
+			vin = base
+		}
+		f, err := k.vintageFactor(ctx, dstoper, vin)
+		if err != nil {
+			return err
+		}
+		factors[i] = f
+	}
 	debts := make([]math.Int, len(moves))
 	floors := math.ZeroInt()
 	for i, o := range moves {
@@ -683,8 +702,16 @@ func (k Keeper) settleSlash(ctx context.Context, src, dstoper string, before mat
 			debts[i] = math.ZeroInt()
 			continue
 		}
-		d := math.LegacyNewDecFromInt(total).Mul(o.weight).Quo(burnt).TruncateInt()
-		floors = floors.Add(d)
+		dCanon := math.LegacyNewDecFromInt(total).Mul(o.weight).Quo(burnt).TruncateInt()
+		f := int64(factors[i])
+		var d math.Int
+		if f == 1 {
+			d = dCanon
+		} else {
+			// Ceiling division favors the book (audit C-9) when a coarser vintage owes fractional canonical units.
+			d = dCanon.AddRaw(f - 1).QuoRaw(f)
+		}
+		floors = floors.Add(d.MulRaw(f))
 		if d.GT(o.mv.Retained) {
 			d = o.mv.Retained
 		}
@@ -702,15 +729,16 @@ func (k Keeper) settleSlash(ctx context.Context, src, dstoper string, before mat
 			if !rem.IsPositive() {
 				break
 			}
+			f := int64(factors[i])
 			if !late[i] && debts[i].LT(moves[i].mv.Retained) {
 				debts[i] = debts[i].AddRaw(1)
-				rem = rem.SubRaw(1)
+				if rem.GT(math.NewInt(f)) {
+					rem = rem.SubRaw(f)
+				} else {
+					rem = math.ZeroInt()
+				}
 			}
 		}
-	}
-	base, err := k.baseVintage(ctx)
-	if err != nil {
-		return err
 	}
 	byVintage := map[uint32]math.Int{}
 	var vintages []uint32
@@ -765,7 +793,11 @@ func (k Keeper) settleSlash(ctx context.Context, src, dstoper string, before mat
 		if err := k.addVintageSupply(ctx, dstoper, vin, byVintage[vin].Neg()); err != nil {
 			return errorsmod.Wrapf(types.ErrInvariant, "slash debt on %s's vintage %d: %v", dstoper, vin, err)
 		}
-		booked = booked.Add(byVintage[vin])
+		factor, err := k.vintageFactor(ctx, dstoper, vin)
+		if err != nil {
+			return err
+		}
+		booked = booked.Add(byVintage[vin].MulRaw(int64(factor)))
 	}
 	vs, err := k.ValidatorState(ctx, dstoper)
 	if err != nil {

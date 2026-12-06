@@ -231,7 +231,7 @@ func voteLive(v types.GroundworksVote, epoch uint64, cur uint32) bool {
 func (k Keeper) withLiveWeight(ctx context.Context, v types.GroundworksVote) types.GroundworksVote {
 	v.Weight = math.ZeroInt()
 	if epoch, err := k.gwEpoch(ctx); err == nil && voteLive(v, epoch, k.currentVintage(ctx)) {
-		v.Weight = k.voteWeight(ctx, v.Validator, v.Derth)
+		v.Weight = k.voteWeight(ctx, v.Validator, v.Vintage, v.Derth)
 	}
 	return v
 }
@@ -344,10 +344,15 @@ func (k Keeper) validatorOptionWeights(ctx context.Context, v string, epoch uint
 	var order []uint64
 	err = k.GwTotals.Walk(ctx, liveTotalsRange(v, k.currentVintage(ctx)),
 		func(key collections.Triple[string, uint32, uint64], t math.Int) (bool, error) {
+			factor, err := k.vintageFactor(ctx, v, key.K2())
+			if err != nil {
+				return true, err
+			}
+			scaled := t.MulRaw(int64(factor))
 			if cur, ok := sums[key.K3()]; ok {
-				sums[key.K3()] = cur.Add(t)
+				sums[key.K3()] = cur.Add(scaled)
 			} else {
-				sums[key.K3()] = t
+				sums[key.K3()] = scaled
 				order = append(order, key.K3())
 			}
 			return false, nil
@@ -639,7 +644,7 @@ func (k Keeper) checkGroundworks(ctx context.Context, m types.StakeMsg) error {
 		if err := fitsNote(d); err != nil {
 			return err
 		}
-		weight := k.voteWeight(ctx, o.val, d)
+		weight := k.voteWeight(ctx, o.val, o.vintage, d)
 		if !weight.IsPositive() {
 			return allocationtypes.ErrNoWeight
 		}
@@ -664,9 +669,13 @@ func (k Keeper) epochRate(ctx context.Context, valoper string) math.LegacyDec {
 	return vs.EpochRate
 }
 
-// voteWeight is derth x epoch rate, truncated.
-func (k Keeper) voteWeight(ctx context.Context, valoper string, derth math.Int) math.Int {
-	return k.epochRate(ctx, valoper).MulInt(derth).TruncateInt()
+// voteWeight is derth (in vintage's raw units) x factor x epoch rate, truncated.
+func (k Keeper) voteWeight(ctx context.Context, valoper string, vintage uint32, derth math.Int) math.Int {
+	factor, err := k.vintageFactor(ctx, valoper, vintage)
+	if err != nil {
+		factor = 1
+	}
+	return k.epochRate(ctx, valoper).MulInt(derth.MulRaw(int64(factor))).TruncateInt()
 }
 
 // GroundworksWeightSource is the Groundworks stream's weight source:

@@ -419,6 +419,19 @@ func (gs GenesisState) validateVintages() error {
 			return fmt.Errorf("base_vintage: %w", err)
 		}
 	}
+	bookScales := map[string]uint64{}
+	for _, v := range gs.Validators {
+		sc := v.Scale
+		if sc == 0 {
+			sc = 1
+		}
+		for s := sc; s > 1; s /= 10 {
+			if s%10 != 0 {
+				return fmt.Errorf("%s: invalid scale %d", v.Validator, v.Scale)
+			}
+		}
+		bookScales[v.Validator] = sc
+	}
 	supply := map[string]math.Int{}
 	seen := map[string]bool{}
 	for _, vs := range gs.VintageSupplies {
@@ -436,26 +449,36 @@ func (gs GenesisState) validateVintages() error {
 		if vs.Supply.IsNil() || !vs.Supply.IsPositive() {
 			return fmt.Errorf("vintage supply %s must be positive", key)
 		}
+		vsc := vs.Scale
+		if vsc == 0 {
+			vsc = 1
+		}
+		for s := vsc; s > 1; s /= 10 {
+			if s%10 != 0 {
+				return fmt.Errorf("vintage supply %s: invalid scale %d", key, vs.Scale)
+			}
+		}
+		bs, ok := bookScales[vs.Validator]
+		if !ok {
+			return fmt.Errorf("vintage supply at %s, which has no book", vs.Validator)
+		}
+		if bs < vsc || bs%vsc != 0 {
+			return fmt.Errorf("vintage supply %s: scale %d does not divide book scale %d", key, vsc, bs)
+		}
+		canon := vs.Supply.MulRaw(int64(bs / vsc))
 		if cur, ok := supply[vs.Validator]; ok {
-			supply[vs.Validator] = cur.Add(vs.Supply)
+			supply[vs.Validator] = cur.Add(canon)
 		} else {
-			supply[vs.Validator] = vs.Supply
+			supply[vs.Validator] = canon
 		}
 	}
-	books := map[string]bool{}
 	for _, v := range gs.Validators {
-		books[v.Validator] = true
 		got, ok := supply[v.Validator]
 		if !ok {
 			got = math.ZeroInt()
 		}
 		if !got.Equal(v.DerthSupply) {
 			return fmt.Errorf("%s: derth_supply %s, its vintages hold %s", v.Validator, v.DerthSupply, got)
-		}
-	}
-	for v := range supply {
-		if !books[v] {
-			return fmt.Errorf("vintage supply at %s, which has no book", v)
 		}
 	}
 	for _, mv := range gs.Moves {

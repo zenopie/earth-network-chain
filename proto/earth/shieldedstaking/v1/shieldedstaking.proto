@@ -83,6 +83,15 @@ message ValidatorState {
     (gogoproto.nullable) = false,
     (amino.dont_omitempty) = true
   ];
+  // scale is the book's current finest derth scale (a power of 10; 0 means 1).
+  // derth_supply, epoch_rate and slash_debt are denominated at this scale.
+  // Each vintage keeps its own immutable scale (<= book scale); when a new
+  // month opens with rate >= 10, the book multiplies scale and derth_supply by
+  // a power of 10 so the new month's rate stays in [1, 10) forever.
+  uint64 scale = 10;
+  // scale_at_block_start is the scale paired with supply_at_block_start at
+  // supply_height (0 means 1).
+  uint64 scale_at_block_start = 11;
 }
 
 // Move is a private redelegation while a slash of its source can still reach
@@ -153,6 +162,8 @@ message SupplyCheckpoint {
     (gogoproto.nullable) = false,
     (amino.dont_omitempty) = true
   ];
+  // scale is the book's scale when this checkpoint was recorded (0 means 1).
+  uint64 scale = 4;
 }
 
 // EpochSweep is the epoch-end processing of validator books, spread over
@@ -443,6 +454,8 @@ message VintageSupply {
     (gogoproto.nullable) = false,
     (amino.dont_omitempty) = true
   ];
+  // scale is this vintage's immutable derth scale (a power of 10; 0 means 1).
+  uint64 scale = 4;
 }
 
 // RetiredVintage is a stake vintage that reached 00:00 UTC on the 1st of

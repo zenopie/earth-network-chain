@@ -112,10 +112,16 @@ func (e *stakeEnv) requireVintageBooks() {
 		has, err := k.RetiredVintages.Has(ctx, key)
 		require.NoError(e.t, err)
 		require.False(e.t, has, "vintage %d at %s is stored and retired", key.K2(), key.K1())
+		bs, err := k.BookScale(ctx, key.K1())
+		require.NoError(e.t, err)
+		vs, err := k.VintageScale(ctx, key.K1(), key.K2())
+		require.NoError(e.t, err)
+		require.Zero(e.t, bs%vs, "vintage %d scale %d divides book scale %d", key.K2(), vs, bs)
+		canon := s.MulRaw(int64(bs / vs))
 		if c, ok := sums[key.K1()]; ok {
-			s = s.Add(c)
+			canon = canon.Add(c)
 		}
-		sums[key.K1()] = s
+		sums[key.K1()] = canon
 		return false, nil
 	}))
 	require.NoError(e.t, k.Validators.Walk(ctx, nil, func(v string, vs sstypes.ValidatorState) (bool, error) {
@@ -377,20 +383,25 @@ func TestVintageRetirementAndWithdrawal(t *testing.T) {
 		ctx, _ := e.app.BaseApp.NewUncachedContext(false, cmtproto.Header{ChainID: ssChainID, Height: e.height + 1, Time: end}).CacheContext()
 		b, s, err := k.Backing(ctx, e.valoper(vA))
 		require.NoError(t, err)
+		bs, err := k.BookScale(ctx, e.valoper(vA))
+		require.NoError(t, err)
+		vs, err := k.VintageScale(ctx, e.valoper(vA), jan)
+		require.NoError(t, err)
+		canonJan := janSupply.MulRaw(int64(bs / vs))
 		require.NoError(t, k.EndBlocker(ctx))
 		rv, err := k.RetiredVintages.Get(ctx, collections.Join(e.valoper(vA), jan))
 		require.NoError(t, err)
-		want := janSupply.Mul(b).Quo(s)
-		require.Equal(t, want, rv.Value, "V = floor(S_m x B / S)")
-		require.True(t, rv.Value.Mul(s).LTE(janSupply.Mul(b)), "floored")
+		want := canonJan.Mul(b).Quo(s)
+		require.Equal(t, want, rv.Value, "V = floor(canon_S_m x B / S)")
+		require.True(t, rv.Value.Mul(s).LTE(canonJan.Mul(b)), "floored")
 		require.Equal(t, epoch.Number, rv.Epoch, "the epoch that ended")
 		require.Equal(t, sstypes.UNBOND_STATUS_UNBONDING, func() sstypes.UnbondStatus {
 			r, err := k.UnbondRecords.Get(ctx, collections.Join(e.valoper(vA), rv.Epoch))
 			require.NoError(t, err)
 			return r.Status
 		}(), "undelegated in the step that booked it")
-		// The live holders' rate does not fall: (B - V) / (S - S_m) >= B / S.
-		require.True(t, b.Sub(want).Mul(s).GTE(b.Mul(s.Sub(janSupply))))
+		// The live holders' rate does not fall: (B - V) / (S - canon_S_m) >= B / S.
+		require.True(t, b.Sub(want).Mul(s).GTE(b.Mul(s.Sub(canonJan))))
 	}
 
 	e.toTime(time.Unix(epoch.EndTime, 0))
@@ -405,7 +416,11 @@ func TestVintageRetirementAndWithdrawal(t *testing.T) {
 	require.Empty(t, held.Pc, "held: no pc")
 	require.Equal(t, rv.Value, held.Value)
 	require.True(t, e.vsupply(vA, jan).IsZero())
-	require.Equal(t, e.vsupply(vA, feb), e.state(vA).DerthSupply)
+	febBs, err := k.BookScale(e.ctx(), e.valoper(vA))
+	require.NoError(t, err)
+	febVs, err := k.VintageScale(e.ctx(), e.valoper(vA), feb)
+	require.NoError(t, err)
+	require.Equal(t, e.vsupply(vA, feb).MulRaw(int64(febBs/febVs)), e.state(vA).DerthSupply)
 	require.Equal(t, rv.Value, e.record(vA, rv.Epoch).Requested)
 	require.Equal(t, sstypes.UNBOND_STATUS_UNBONDING, e.record(vA, rv.Epoch).Status)
 	require.Len(t, eventsOf(e.events, sstypes.EventTypeVintageRetired), 1, "vB's February vintage is still live")

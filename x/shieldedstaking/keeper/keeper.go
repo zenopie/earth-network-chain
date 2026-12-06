@@ -115,6 +115,7 @@ type Keeper struct {
 	// Lazy gov snapshots (votes.go).
 	SnapshotSeq       collections.Sequence
 	SupplyCheckpoints collections.Map[collections.Pair[string, uint64], math.Int]
+	ScaleCheckpoints  collections.Map[collections.Pair[string, uint64], uint64]
 	CheckpointsBySeq  collections.KeySet[collections.Pair[uint64, string]]
 	SnapshotsBySeq    collections.KeySet[collections.Pair[uint64, uint64]]
 
@@ -139,6 +140,7 @@ type Keeper struct {
 	// retired vintages not fully withdrawn, the base vintage (the unsuffixed
 	// denom's) and the monthly retirement sweep.
 	VintageSupplies collections.Map[collections.Pair[string, uint32], math.Int]
+	VintageScales   collections.Map[collections.Pair[string, uint32], uint64]
 	RetiredVintages collections.Map[collections.Pair[string, uint32], types.RetiredVintage]
 	BaseVintage     collections.Item[uint32]
 	VintageSweep    collections.Item[types.VintageSweep]
@@ -272,6 +274,8 @@ func NewKeeper(
 		SnapshotSeq:     collections.NewSequence(sb, types.SnapshotSeqKey, "snapshot_seq"),
 		SupplyCheckpoints: collections.NewMap(sb, types.SupplyCheckpointsKey, "supply_checkpoints",
 			collections.PairKeyCodec(collections.StringKey, collections.Uint64Key), sdk.IntValue),
+		ScaleCheckpoints: collections.NewMap(sb, types.ScaleCheckpointsKey, "scale_checkpoints",
+			collections.PairKeyCodec(collections.StringKey, collections.Uint64Key), collections.Uint64Value),
 		CheckpointsBySeq: collections.NewKeySet(sb, types.CheckpointsBySeqKey, "checkpoints_by_seq",
 			collections.PairKeyCodec(collections.Uint64Key, collections.StringKey)),
 		SnapshotsBySeq: collections.NewKeySet(sb, types.SnapshotsBySeqKey, "snapshots_by_seq",
@@ -287,6 +291,8 @@ func NewKeeper(
 		GwResync: collections.NewKeySet(sb, types.GwResyncKey, "gw_resync", collections.StringKey),
 		VintageSupplies: collections.NewMap(sb, types.VintageSuppliesKey, "vintage_supplies",
 			collections.PairKeyCodec(collections.StringKey, collections.Uint32Key), sdk.IntValue),
+		VintageScales: collections.NewMap(sb, types.VintageScalesKey, "vintage_scales",
+			collections.PairKeyCodec(collections.StringKey, collections.Uint32Key), collections.Uint64Value),
 		RetiredVintages: collections.NewMap(sb, types.RetiredVintagesKey, "retired_vintages",
 			collections.PairKeyCodec(collections.StringKey, collections.Uint32Key), codec.CollValue[types.RetiredVintage](cdc)),
 		BaseVintage:  collections.NewItem(sb, types.BaseVintageKey, "base_vintage", collections.Uint32Value),

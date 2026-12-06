@@ -394,8 +394,12 @@ func (q queryServer) Vintages(ctx context.Context, req *types.QueryVintagesReque
 	rng := collections.NewPrefixedPairRange[string, uint32](req.Validator)
 	if err := q.k.VintageSupplies.Walk(ctx, rng, func(key collections.Pair[string, uint32], s math.Int) (bool, error) {
 		m := key.K2()
+		sc, err := q.k.VintageScale(ctx, req.Validator, m)
+		if err != nil {
+			return true, err
+		}
 		lv := types.LiveVintage{Vintage: m, Denom: types.VintageDenom(req.Validator, m, vc.Base),
-			Supply: s, RetiresAt: types.VintageRetiresAt(m).Unix()}
+			Supply: s, RetiresAt: types.VintageRetiresAt(m).Unix(), Scale: sc}
 		switch {
 		case types.VintageLive(m, vc.Current):
 			res.Live = append(res.Live, lv)
@@ -589,9 +593,17 @@ func (q queryServer) VintageBooks(ctx context.Context, req *types.QueryVintageBo
 				return nil, status.Error(codes.Internal, err.Error())
 			}
 		case types.VintageLive(m, vc.Current):
-			e.State, e.Supply = "live", &it.s
+			sc, err := q.k.VintageScale(ctx, v, m)
+			if err != nil {
+				return nil, status.Error(codes.Internal, err.Error())
+			}
+			e.State, e.Supply, e.Scale = "live", &it.s, sc
 		default:
-			e.State, e.Supply = "retiring", &it.s
+			sc, err := q.k.VintageScale(ctx, v, m)
+			if err != nil {
+				return nil, status.Error(codes.Internal, err.Error())
+			}
+			e.State, e.Supply, e.Scale = "retiring", &it.s, sc
 			if e.ExpectedCompletion, err = q.pendingCompletion(ctx); err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}

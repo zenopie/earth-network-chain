@@ -432,6 +432,8 @@ message LiveVintage {
   // plus x/staking's unbonding_time. An estimate: the epoch end books and
   // undelegates it, later if x/staking's max_entries defers it.
   int64 expected_completion = 5;
+  // scale is this vintage's immutable derth scale (power of 10, >= 1).
+  uint64 scale = 6;
 }
 
 // RetiredVintageState is a retired vintage, its asset and its held payout's
@@ -511,4 +513,6 @@ message VintageBookEntry {
   // (retiring: the current epoch's end plus unbonding_time, an estimate);
   // 0 for a live vintage, a matured record or nothing held.
   int64 expected_completion = 9;
+  // scale is this vintage's immutable derth scale (power of 10, >= 1).
+  uint64 scale = 10;
 }

@@ -168,9 +168,6 @@ func (k Keeper) checkRedelegate(ctx context.Context, m *types.MsgRedelegate) (ma
 		return math.Int{}, err
 	}
 	d := math.NewIntFromUint64(m.Amount)
-	if d.GT(sA) {
-		return math.Int{}, errorsmod.Wrap(types.ErrAmount, "more derth than exists")
-	}
 	// The source notes' vintage is live and holds the derth; the credit
 	// lands in dst's credit vintage: the current month, or the previous
 	// one in a month's first VintageGraceSeconds.
@@ -178,9 +175,12 @@ func (k Keeper) checkRedelegate(ctx context.Context, m *types.MsgRedelegate) (ma
 	if err != nil {
 		return math.Int{}, err
 	}
-	if vc, err := k.vintageCtx(ctx); err != nil {
+	vc, err := k.vintageCtx(ctx)
+	if err != nil {
 		return math.Int{}, err
-	} else if err := vc.CheckCredit(vc.Credit(m.CreditVintage)); err != nil {
+	}
+	dstVin := vc.Credit(m.CreditVintage)
+	if err := vc.CheckCredit(dstVin); err != nil {
 		return math.Int{}, err
 	}
 	if sv, err := k.VintageSupply(ctx, m.SrcValidator, vin); err != nil {
@@ -188,24 +188,35 @@ func (k Keeper) checkRedelegate(ctx context.Context, m *types.MsgRedelegate) (ma
 	} else if d.GT(sv) {
 		return math.Int{}, errorsmod.Wrapf(types.ErrAmount, "vintage %d at %s holds %s derth", vin, m.SrcValidator, sv)
 	}
-	u := valueOf(d, bA, sA)
-	// At least min_delegation, worth and minted: the rounding loss is then
-	// at most 1/min_delegation of it, as for a delegation (audit F4). At
-	// most one note's worth, as for an undelegation (the response carries
-	// it as a uint64).
-	if u.LT(params.MinDelegation) {
+	srcFactor, err := k.vintageFactor(ctx, m.SrcValidator, vin)
+	if err != nil {
+		return math.Int{}, err
+	}
+	canonSrc := d.MulRaw(int64(srcFactor))
+	if canonSrc.GT(sA) {
+		return math.Int{}, errorsmod.Wrap(types.ErrAmount, "more derth than exists")
+	}
+	u := valueOf(canonSrc, bA, sA)
+	if !u.IsPositive() {
+		return math.Int{}, errorsmod.Wrap(types.ErrAmount, "the redelegation is worth 0 uerth")
+	}
+	if params.MinDelegation.IsPositive() && u.LT(params.MinDelegation) {
 		return math.Int{}, errorsmod.Wrapf(types.ErrAmount, "the redelegation is worth %s%s, less than the minimum %s", u, types.BondDenom, params.MinDelegation)
 	}
 	if err := fitsNote(u); err != nil {
 		return math.Int{}, err
 	}
-	// An estimate (x/staking may truncate what arrives by a uerth):
-	// executeRedelegate checks the arrival itself, in the ante.
-	buys, err := derthFor(u, bB, sB)
+	dstFactor, err := k.vintageFactor(ctx, m.DstValidator, dstVin)
 	if err != nil {
 		return math.Int{}, err
 	}
-	if err := checkCredit("redelegation", math.NewIntFromUint64(m.DstDerth), buys, params.MinDelegation, rateOf(bB, sB)); err != nil {
+	// An estimate (x/staking may truncate what arrives by a uerth):
+	// executeRedelegate checks the arrival itself, in the ante.
+	buys, err := derthForScaled(u, bB, sB, dstFactor)
+	if err != nil {
+		return math.Int{}, err
+	}
+	if err := checkCredit("redelegation", math.NewIntFromUint64(m.DstDerth), buys, rateOf(bB, sB).MulInt64(int64(dstFactor))); err != nil {
 		return math.Int{}, err
 	}
 	return u, nil
@@ -278,10 +289,6 @@ func (k Keeper) executeRedelegate(ctx sdk.Context, m *types.MsgRedelegate) (*typ
 	}
 	src, _ := k.valAddr(m.SrcValidator)
 	dst, _ := k.valAddr(m.DstValidator)
-	params, err := k.Params.Get(ctx)
-	if err != nil {
-		return nil, err
-	}
 
 	// 1. Rewards into the queues: no x/staking call below pays any.
 	if err := k.collectRewards(ctx, m.SrcValidator, src); err != nil {
@@ -291,13 +298,23 @@ func (k Keeper) executeRedelegate(ctx sdk.Context, m *types.MsgRedelegate) (*typ
 		return nil, err
 	}
 
+	vc, err := k.vintageCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	srcVintage := vc.Resolve(m.Vintage)
+	srcFactor, err := k.vintageFactor(ctx, m.SrcValidator, srcVintage)
+	if err != nil {
+		return nil, err
+	}
 	// 2. The value at the source's live rate, and the destination before.
 	bA, sA, err := k.Backing(ctx, m.SrcValidator)
 	if err != nil {
 		return nil, err
 	}
 	d := math.NewIntFromUint64(m.Amount)
-	u := valueOf(d, bA, sA)
+	canonSrc := d.MulRaw(int64(srcFactor))
+	u := valueOf(canonSrc, bA, sA)
 	bB0, sB0, err := k.Backing(ctx, m.DstValidator)
 	if err != nil {
 		return nil, err
@@ -334,15 +351,10 @@ func (k Keeper) executeRedelegate(ctx sdk.Context, m *types.MsgRedelegate) (*typ
 		return nil, err
 	}
 	vsA.PendingDelegation = vsA.PendingDelegation.Sub(queued)
-	vsA.DerthSupply = vsA.DerthSupply.Sub(d)
+	vsA.DerthSupply = vsA.DerthSupply.Sub(canonSrc)
 	if err := k.Validators.Set(ctx, m.SrcValidator, vsA); err != nil {
 		return nil, err
 	}
-	vc, err := k.vintageCtx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	srcVintage := vc.Resolve(m.Vintage)
 	if err := k.addVintageSupply(ctx, m.SrcValidator, srcVintage, d.Neg()); err != nil {
 		return nil, err
 	}
@@ -360,7 +372,7 @@ func (k Keeper) executeRedelegate(ctx sdk.Context, m *types.MsgRedelegate) (*typ
 	if err != nil {
 		return nil, err
 	}
-	credited, err := k.creditDst(ctx, m, vc.Credit(m.CreditVintage), bB0, sB0, bB1, late, params.MinDelegation)
+	credited, err := k.creditDst(ctx, m, vc.Credit(m.CreditVintage), bB0, sB0, bB1, late)
 	if err != nil {
 		return nil, err
 	}
@@ -428,27 +440,35 @@ func (k Keeper) executeRedelegate(ctx sdk.Context, m *types.MsgRedelegate) (*typ
 // lane (applyStakeProof): the owner's derth/<dst> note merged with
 // dst_derth. Kept apart from how the value moves, which a later redesign of
 // the redelegation's internals may replace.
-func (k Keeper) creditDst(ctx sdk.Context, m *types.MsgRedelegate, vintage uint32, bB0, sB0, bB1, late, min math.Int) (math.Int, error) {
+func (k Keeper) creditDst(ctx sdk.Context, m *types.MsgRedelegate, vintage uint32, bB0, sB0, bB1, late math.Int) (math.Int, error) {
 	// late (nothing, in practice) is the existing holders': it joins the
 	// base the new derth is priced against, not what arrived.
 	base := bB0.Add(late)
 	arrived := bB1.Sub(base)
-	buys, err := derthFor(arrived, base, sB0)
+	vsB, err := k.ValidatorState(ctx, m.DstValidator)
+	if err != nil {
+		return math.Int{}, err
+	}
+	dstScale, err := k.lockVintageScale(ctx, m.DstValidator, vintage)
+	if err != nil {
+		return math.Int{}, err
+	}
+	dstFactor, err := scaleRatio(vsB.Scale, dstScale, m.DstValidator, vintage)
+	if err != nil {
+		return math.Int{}, err
+	}
+	buys, err := derthForScaled(arrived, base, sB0, dstFactor)
 	if err != nil {
 		return math.Int{}, err
 	}
 	credited := math.NewIntFromUint64(m.DstDerth)
-	if err := checkCredit("redelegation", credited, buys, min, rateOf(base, sB0)); err != nil {
-		return math.Int{}, err
-	}
-	vsB, err := k.ValidatorState(ctx, m.DstValidator)
-	if err != nil {
+	if err := checkCredit("redelegation", credited, buys, rateOf(base, sB0).MulInt64(int64(dstFactor))); err != nil {
 		return math.Int{}, err
 	}
 	if err := k.checkpointSupply(ctx, &vsB); err != nil {
 		return math.Int{}, err
 	}
-	vsB.DerthSupply = vsB.DerthSupply.Add(credited)
+	vsB.DerthSupply = vsB.DerthSupply.Add(credited.MulRaw(int64(dstFactor)))
 	if err := k.Validators.Set(ctx, m.DstValidator, vsB); err != nil {
 		return math.Int{}, err
 	}

@@ -18,9 +18,9 @@ const (
 // work and needs no cap; the floor only keeps dust out.
 var DefaultMinGroundworksVote = math.NewInt(1_000_000)
 
-// DefaultMinDelegation is 1 ERTH: the smallest private delegation, and the
-// least derth one credits.
-var DefaultMinDelegation = math.NewInt(1_000_000)
+// DefaultMinDelegation is 0: no minimum private delegation. Any positive
+// delegation that credits at least 1 base unit of derth is accepted.
+var DefaultMinDelegation = math.ZeroInt()
 
 // DefaultParams returns the default parameters.
 func DefaultParams() Params {
@@ -42,8 +42,8 @@ func (p Params) Validate() error {
 	if p.StakeRootWindowSeconds == 0 {
 		return errors.New("stake_root_window_seconds must be positive")
 	}
-	if p.MinDelegation.IsNil() || !p.MinDelegation.IsPositive() {
-		return errors.New("min_delegation must be positive")
+	if p.MinDelegation.IsNil() || p.MinDelegation.IsNegative() {
+		return errors.New("min_delegation must be non-negative")
 	}
 	return nil
 }

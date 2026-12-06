@@ -83,7 +83,28 @@ func (k Keeper) StakeLanes(ctx context.Context, msg types.StakeMsg) (types.Stake
 	if err != nil {
 		return types.StakeLanes{}, err
 	}
-	return msg.StakeLanes(vc), nil
+	lanes := msg.StakeLanes(vc)
+	if m, ok := msg.(*types.MsgCheckIn); ok {
+		to := vc.Credit(m.CreditVintage)
+		fromScale, err := k.VintageScale(ctx, m.Validator, m.FromVintage)
+		if err != nil {
+			return types.StakeLanes{}, err
+		}
+		toScale, err := k.VintageScale(ctx, m.Validator, to)
+		if err != nil {
+			return types.StakeLanes{}, err
+		}
+		ratio, err := scaleRatio(toScale, fromScale, m.Validator, m.FromVintage)
+		if err != nil {
+			return types.StakeLanes{}, err
+		}
+		credit := math.NewIntFromUint64(m.Amount).MulRaw(int64(ratio))
+		if err := fitsNote(credit); err != nil {
+			return types.StakeLanes{}, err
+		}
+		lanes.CreditIn = credit.Uint64()
+	}
+	return lanes, nil
 }
 
 // VintageContext is the base vintage and the current month (for wallets'
@@ -220,7 +241,12 @@ func (k Keeper) retireVintages(ctx context.Context) {
 		return
 	}
 	for _, v := range vals {
-		if err := k.guarded(ctx, func(cc context.Context) error { return k.dropRetiredTotals(cc, v, cur) }); err != nil {
+		if err := k.guarded(ctx, func(cc context.Context) error {
+			if err := k.dropRetiredTotals(cc, v, cur); err != nil {
+				return err
+			}
+			return k.maybeBumpScale(cc, v, cur)
+		}); err != nil {
 			k.failure(ctx, "vintage_totals", v, err)
 			sweep.Failed = true
 		}
@@ -318,12 +344,17 @@ func (k Keeper) retireVintage(ctx context.Context, valoper string, m uint32, s m
 	if err != nil {
 		return err
 	}
+	factor, err := k.vintageFactor(ctx, valoper, m)
+	if err != nil {
+		return err
+	}
+	canonS := s.MulRaw(int64(factor))
 	v := math.ZeroInt()
 	if S.IsPositive() {
-		if s.GT(S) {
-			return types.ErrInvariant.Wrapf("vintage %d at %s holds %s derth, the book %s", m, valoper, s, S)
+		if canonS.GT(S) {
+			return types.ErrInvariant.Wrapf("vintage %d at %s holds %s canonical derth, the book %s", m, valoper, canonS, S)
 		}
-		v = s.Mul(b).Quo(S)
+		v = canonS.Mul(b).Quo(S)
 	}
 	vs, err := k.ValidatorState(ctx, valoper)
 	if err != nil {
@@ -332,7 +363,7 @@ func (k Keeper) retireVintage(ctx context.Context, valoper string, m uint32, s m
 	if err := k.checkpointSupply(ctx, &vs); err != nil {
 		return err
 	}
-	vs.DerthSupply = vs.DerthSupply.Sub(s)
+	vs.DerthSupply = vs.DerthSupply.Sub(canonS)
 	if vs.DerthSupply.IsNegative() {
 		return types.ErrInvariant.Wrapf("%s: retiring vintage %d takes the supply below zero", valoper, m)
 	}
@@ -379,6 +410,9 @@ func (k Keeper) retireVintage(ctx context.Context, valoper string, m uint32, s m
 		return err
 	}
 	if err := k.VintageSupplies.Remove(ctx, key); err != nil {
+		return err
+	}
+	if err := k.VintageScales.Remove(ctx, key); err != nil {
 		return err
 	}
 	if err := k.RetiredVintages.Set(ctx, key, rv); err != nil {
@@ -606,13 +640,26 @@ func (k Keeper) checkCheckIn(ctx context.Context, m *types.MsgCheckIn) error {
 	if math.NewIntFromUint64(m.Amount).GT(s) {
 		return errorsmod.Wrapf(types.ErrAmount, "vintage %d at %s holds %s derth", m.FromVintage, m.Validator, s)
 	}
-	return nil
+	fromScale, err := k.VintageScale(ctx, m.Validator, m.FromVintage)
+	if err != nil {
+		return err
+	}
+	toScale, err := k.VintageScale(ctx, m.Validator, to)
+	if err != nil {
+		return err
+	}
+	ratio, err := scaleRatio(toScale, fromScale, m.Validator, m.FromVintage)
+	if err != nil {
+		return err
+	}
+	credit := math.NewIntFromUint64(m.Amount).MulRaw(int64(ratio))
+	return fitsNote(credit)
 }
 
 // CheckIn moves amount of derth from from_vintage into the current vintage
 // at the validator: the proof spends the old notes (change and a kept
-// label's exposure stay in from_vintage) and merges amount into the
-// current vintage's note, unlabelled. No value moves.
+// label's exposure stay in from_vintage) and merges amount * (toScale / fromScale)
+// into the current vintage's note, unlabelled. No value moves.
 func (k msgServer) CheckIn(goCtx context.Context, m *types.MsgCheckIn) (*types.MsgCheckInResponse, error) {
 	ctx, err := k.authorized(goCtx, m)
 	if err != nil {
@@ -626,22 +673,35 @@ func (k msgServer) CheckIn(goCtx context.Context, m *types.MsgCheckIn) (*types.M
 		return nil, err
 	}
 	cur := vc.Credit(m.CreditVintage)
+	fromScale, err := k.VintageScale(ctx, m.Validator, m.FromVintage)
+	if err != nil {
+		return nil, err
+	}
+	toScale, err := k.lockVintageScale(ctx, m.Validator, cur)
+	if err != nil {
+		return nil, err
+	}
+	ratio, err := scaleRatio(toScale, fromScale, m.Validator, m.FromVintage)
+	if err != nil {
+		return nil, err
+	}
 	pos, err := k.applyStake(ctx, m)
 	if err != nil {
 		return nil, err
 	}
 	amt := math.NewIntFromUint64(m.Amount)
+	creditAmt := amt.MulRaw(int64(ratio))
 	if err := k.addVintageSupply(ctx, m.Validator, m.FromVintage, amt.Neg()); err != nil {
 		return nil, err
 	}
-	if err := k.addVintageSupply(ctx, m.Validator, cur, amt); err != nil {
+	if err := k.addVintageSupply(ctx, m.Validator, cur, creditAmt); err != nil {
 		return nil, err
 	}
 	ctx.EventManager().EmitEvent(sdk.NewEvent(types.EventTypeCheckIn,
 		sdk.NewAttribute(types.AttributeKeyValidator, m.Validator),
 		sdk.NewAttribute(types.AttributeKeyFromVintage, strconv.FormatUint(uint64(m.FromVintage), 10)),
 		sdk.NewAttribute(types.AttributeKeyToVintage, strconv.FormatUint(uint64(cur), 10)),
-		sdk.NewAttribute(types.AttributeKeyDerth, amt.String()),
+		sdk.NewAttribute(types.AttributeKeyDerth, creditAmt.String()),
 	))
 	var p uint64
 	if len(pos) > 0 {

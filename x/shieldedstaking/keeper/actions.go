@@ -273,7 +273,8 @@ func (k Keeper) checkDelegate(ctx context.Context, m *types.MsgDelegate) error {
 	if err != nil {
 		return err
 	}
-	if err := vc.CheckCredit(vc.Resolve(m.Vintage)); err != nil {
+	vin := vc.Resolve(m.Vintage)
+	if err := vc.CheckCredit(vin); err != nil {
 		return err
 	}
 	params, err := k.Params.Get(ctx)
@@ -281,7 +282,10 @@ func (k Keeper) checkDelegate(ctx context.Context, m *types.MsgDelegate) error {
 		return err
 	}
 	amount := math.NewIntFromUint64(m.Delegated())
-	if amount.LT(params.MinDelegation) {
+	if !amount.IsPositive() {
+		return errorsmod.Wrap(types.ErrAmount, "delegation amount must be positive")
+	}
+	if params.MinDelegation.IsPositive() && amount.LT(params.MinDelegation) {
 		return errorsmod.Wrapf(types.ErrAmount, "a delegation is at least %s%s", params.MinDelegation, types.BondDenom)
 	}
 	b, s, err := k.Backing(ctx, m.Validator)
@@ -294,28 +298,29 @@ func (k Keeper) checkDelegate(ctx context.Context, m *types.MsgDelegate) error {
 		// A delegation now would buy it at rate 1 (audit F5).
 		return types.ErrValidator.Wrapf("%s's book is settling (no derth, %s%s backing); delegate after the epoch end", m.Validator, b, types.BondDenom)
 	}
-	buys, err := derthFor(amount, b, s)
+	factor, err := k.vintageFactor(ctx, m.Validator, vin)
 	if err != nil {
 		return err
 	}
-	return checkCredit("delegation", math.NewIntFromUint64(m.Derth), buys, params.MinDelegation, rateOf(b, s))
+	buys, err := derthForScaled(amount, b, s, factor)
+	if err != nil {
+		return err
+	}
+	return checkCredit("delegation", math.NewIntFromUint64(m.Derth), buys, rateOf(b, s).MulInt64(int64(factor)))
 }
 
 // checkCredit refuses derth a msg credits to its owner's note (credit) that
-// the value it brings does not buy at the live rate (buys, floored), or below
-// min_delegation: a delegation's rounding loss (under one derth's value) is
-// then at most 1/min_delegation of it, however far a donation to the
-// validator's rewards pool has pushed the rate (audit F4). The wallet names
-// the derth when it proves (the merged note's amount is in the proof); what
-// the value buys beyond it stays in the validator's book. Shared by every
-// msg that brings value in at a rate (a delegation, a redelegation's
-// arrival).
-func checkCredit(what string, credit, buys, min math.Int, rate math.LegacyDec) error {
-	if buys.LT(min) {
-		return errorsmod.Wrapf(types.ErrAmount, "the %s buys %s derth at the live rate %s, less than the minimum %s", what, buys, rate, min)
+// is zero or more than what the value it brings buys at the live rate (buys,
+// floored). The wallet commits to credit inside the ZK proof before
+// broadcasting; what the value buys beyond credit stays in the validator's
+// book. Shared by every msg that brings value in at a rate (a delegation, a
+// redelegation's arrival).
+func checkCredit(what string, credit, buys math.Int, rate math.LegacyDec) error {
+	if !buys.IsPositive() {
+		return errorsmod.Wrapf(types.ErrAmount, "the %s buys 0 derth at the live rate %s", what, rate)
 	}
-	if credit.LT(min) {
-		return errorsmod.Wrapf(types.ErrAmount, "the %s credits %s derth, less than the minimum %s", what, credit, min)
+	if !credit.IsPositive() {
+		return errorsmod.Wrapf(types.ErrAmount, "the %s credits 0 derth", what)
 	}
 	if credit.GT(buys) {
 		return errorsmod.Wrapf(types.ErrAmount, "the %s buys %s derth at the live rate %s, less than the %s it credits (the rate moved since the proof: re-quote with a margin)",
@@ -365,10 +370,15 @@ func (k Keeper) checkUndelegate(ctx context.Context, m *types.MsgUndelegate) (ma
 		return math.Int{}, err
 	}
 	d := math.NewIntFromUint64(m.Amount)
-	if d.GT(s) {
+	factor, err := k.vintageFactor(ctx, m.Validator, vin)
+	if err != nil {
+		return math.Int{}, err
+	}
+	canonD := d.MulRaw(int64(factor))
+	if canonD.GT(s) {
 		return math.Int{}, errorsmod.Wrap(types.ErrAmount, "more derth than exists")
 	}
-	u := valueOf(d, b, s)
+	u := valueOf(canonD, b, s)
 	// At most one note's worth when it starts (a slash only lowers the
 	// payout; MintNoteSplit would pay more as several notes anyway).
 	if err := fitsNote(u); err != nil {
@@ -392,7 +402,7 @@ func (k Keeper) checkStakeVote(ctx context.Context, m *types.MsgStakeVote) (type
 	if _, err := k.valAddr(m.Validator); err != nil {
 		return types.ProposalSnapshot{}, math.Int{}, err
 	}
-	snap, supply, err := k.openSnapshot(ctx, m.ProposalId, m.Validator)
+	snap, supply, snapScale, err := k.openSnapshotScaled(ctx, m.ProposalId, m.Validator)
 	if err != nil {
 		return snap, math.Int{}, err
 	}
@@ -419,7 +429,15 @@ func (k Keeper) checkStakeVote(ctx context.Context, m *types.MsgStakeVote) (type
 	if err := k.checkDebtRoot(ctx, m.DebtRoot); err != nil {
 		return snap, math.Int{}, err
 	}
-	d := math.NewIntFromUint64(m.Weight)
+	vScale, err := k.VintageScale(ctx, m.Validator, vin)
+	if err != nil {
+		return snap, math.Int{}, err
+	}
+	ratio, err := scaleRatio(snapScale, vScale, m.Validator, vin)
+	if err != nil {
+		return snap, math.Int{}, err
+	}
+	d := math.NewIntFromUint64(m.Weight).MulRaw(int64(ratio))
 	if d.GT(supply) {
 		return snap, math.Int{}, errorsmod.Wrap(types.ErrAmount, "vote exceeds the validator's derth supply at the snapshot")
 	}

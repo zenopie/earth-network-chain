@@ -634,6 +634,15 @@ func (k Keeper) processValidator(ctx context.Context, valoper string, maxEpoch u
 	if err := k.Validators.Set(ctx, valoper, vs); err != nil {
 		return err
 	}
+	// If the current UTC month has no stake yet and rate >= 10, bump book scale
+	// cleanly at epoch end so the new month stays in [1, 10).
+	if err := k.maybeBumpScale(ctx, valoper, k.currentVintage(ctx)); err != nil {
+		return err
+	}
+	vs, err = k.ValidatorState(ctx, valoper)
+	if err != nil {
+		return err
+	}
 	b, s, err := k.Backing(ctx, valoper)
 	if err != nil {
 		return err
@@ -655,6 +664,9 @@ func (k Keeper) processValidator(ctx context.Context, valoper string, maxEpoch u
 		}
 		// Nothing left to account for at v (an orphan record keeps the book
 		// until its payout is swept).
+		if err := k.VintageScales.Clear(ctx, collections.NewPrefixedPairRange[string, uint32](valoper)); err != nil {
+			return err
+		}
 		if err := k.Validators.Remove(ctx, valoper); err != nil {
 			return err
 		}

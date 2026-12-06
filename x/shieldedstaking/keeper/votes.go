@@ -100,13 +100,15 @@ func (k Keeper) checkpointSupply(ctx context.Context, vs *types.ValidatorState) 
 	if supply.IsNil() {
 		supply = math.ZeroInt()
 	}
+	curScale := normalizeScale(vs.Scale)
 	blockStart := vs.SupplyAtBlockStart
 	if blockStart.IsNil() {
 		blockStart = math.ZeroInt()
 	}
+	blockStartScale := normalizeScale(vs.ScaleAtBlockStart)
 	defer func() {
 		if vs.SupplyHeight != height {
-			vs.SupplyHeight, vs.SupplyAtBlockStart = height, supply
+			vs.SupplyHeight, vs.SupplyAtBlockStart, vs.ScaleAtBlockStart = height, supply, curScale
 		}
 	}()
 	cur, err := k.SnapshotSeq.Peek(ctx)
@@ -147,12 +149,12 @@ func (k Keeper) checkpointSupply(ctx context.Context, vs *types.ValidatorState) 
 			return err
 		}
 		if lastAt > 0 {
-			if err := k.putCheckpoint(ctx, vs.Validator, lastAt, blockStart); err != nil {
+			if err := k.putCheckpoint(ctx, vs.Validator, lastAt, blockStart, blockStartScale); err != nil {
 				return err
 			}
 		}
 		if lastAt < cur {
-			if err := k.putCheckpoint(ctx, vs.Validator, cur, supply); err != nil {
+			if err := k.putCheckpoint(ctx, vs.Validator, cur, supply, curScale); err != nil {
 				return err
 			}
 		}
@@ -161,14 +163,17 @@ func (k Keeper) checkpointSupply(ctx context.Context, vs *types.ValidatorState) 
 	return nil
 }
 
-// putCheckpoint stores (valoper, seq) -> supply unless an entry is there.
-func (k Keeper) putCheckpoint(ctx context.Context, valoper string, seq uint64, supply math.Int) error {
+// putCheckpoint stores (valoper, seq) -> (supply, scale) unless an entry is there.
+func (k Keeper) putCheckpoint(ctx context.Context, valoper string, seq uint64, supply math.Int, scale uint64) error {
 	key := collections.Join(valoper, seq)
 	has, err := k.SupplyCheckpoints.Has(ctx, key)
 	if err != nil || has {
 		return err
 	}
 	if err := k.SupplyCheckpoints.Set(ctx, key, supply); err != nil {
+		return err
+	}
+	if err := k.ScaleCheckpoints.Set(ctx, key, normalizeScale(scale)); err != nil {
 		return err
 	}
 	return k.CheckpointsBySeq.Set(ctx, collections.Join(seq, valoper))
@@ -183,38 +188,58 @@ func (k Keeper) anyOpenSnapshot(ctx context.Context) (bool, error) {
 	return it.Valid(), nil
 }
 
-// snapshotSupply is valoper's derth supply as of snap.
-func (k Keeper) snapshotSupply(ctx context.Context, snap types.ProposalSnapshot, valoper string) (math.Int, error) {
+// snapshotSupplyScaled is valoper's derth supply and scale as of snap.
+func (k Keeper) snapshotSupplyScaled(ctx context.Context, snap types.ProposalSnapshot, valoper string) (math.Int, uint64, error) {
 	if snap.Seq == 0 {
 		for _, vs := range snap.Validators {
 			if vs.Validator == valoper {
-				return vs.Supply, nil
+				return vs.Supply, 1, nil
 			}
 		}
-		return math.ZeroInt(), nil
+		return math.ZeroInt(), 1, nil
 	}
 	rng := collections.NewPrefixedPairRange[string, uint64](valoper).StartInclusive(snap.Seq)
 	it, err := k.SupplyCheckpoints.Iterate(ctx, rng)
 	if err != nil {
-		return math.Int{}, err
+		return math.Int{}, 0, err
 	}
 	defer it.Close()
 	if it.Valid() {
-		return it.Value()
+		key, err := it.Key()
+		if err != nil {
+			return math.Int{}, 0, err
+		}
+		sup, err := it.Value()
+		if err != nil {
+			return math.Int{}, 0, err
+		}
+		sc, err := k.ScaleCheckpoints.Get(ctx, key)
+		if errors.Is(err, collections.ErrNotFound) {
+			sc = 1
+		} else if err != nil {
+			return math.Int{}, 0, err
+		}
+		return sup, normalizeScale(sc), nil
 	}
 	// No change since the snapshot, except possibly earlier in its own block
 	// (a change after it in that block would have checkpointed): then the
-	// snapshot saw the supply at the block's start.
+	// snapshot saw the supply and scale at the block's start.
 	vs, err := k.Validators.Get(ctx, valoper)
 	if errors.Is(err, collections.ErrNotFound) {
-		return math.ZeroInt(), nil
+		return math.ZeroInt(), 1, nil
 	} else if err != nil {
-		return math.Int{}, err
+		return math.Int{}, 0, err
 	}
 	if vs.SupplyHeight == snap.Height && !vs.SupplyAtBlockStart.IsNil() {
-		return vs.SupplyAtBlockStart, nil
+		return vs.SupplyAtBlockStart, normalizeScale(vs.ScaleAtBlockStart), nil
 	}
-	return k.Supply(ctx, valoper), nil
+	return k.Supply(ctx, valoper), normalizeScale(vs.Scale), nil
+}
+
+// snapshotSupply is valoper's derth supply as of snap.
+func (k Keeper) snapshotSupply(ctx context.Context, snap types.ProposalSnapshot, valoper string) (math.Int, error) {
+	sup, _, err := k.snapshotSupplyScaled(ctx, snap, valoper)
+	return sup, err
 }
 
 // SnapshotSupply is valoper's derth supply as of proposalID's snapshot.
@@ -294,44 +319,48 @@ func (k Keeper) snapshotProposal(ctx context.Context, proposalID uint64) error {
 	return nil
 }
 
-// openSnapshot returns proposalID's snapshot and valoper's derth supply as
-// of it, if the proposal is still open to stake votes: a vote proves against
-// the snapshot's roots, so a snapshot taken without them (RootsStale, an
-// empty tree) takes none.
-func (k Keeper) openSnapshot(ctx context.Context, proposalID uint64, valoper string) (types.ProposalSnapshot, math.Int, error) {
+// openSnapshotScaled returns proposalID's snapshot and valoper's derth supply
+// and scale as of it, if the proposal is still open to stake votes.
+func (k Keeper) openSnapshotScaled(ctx context.Context, proposalID uint64, valoper string) (types.ProposalSnapshot, math.Int, uint64, error) {
 	snap, err := k.Snapshots.Get(ctx, proposalID)
 	if errors.Is(err, collections.ErrNotFound) {
-		return snap, math.Int{}, types.ErrNoVoting.Wrapf("proposal %d has no stake-vote snapshot", proposalID)
+		return snap, math.Int{}, 0, types.ErrNoVoting.Wrapf("proposal %d has no stake-vote snapshot", proposalID)
 	} else if err != nil {
-		return snap, math.Int{}, err
+		return snap, math.Int{}, 0, err
 	}
 	if sdk.UnwrapSDKContext(ctx).BlockTime().UnixNano() >= snap.VotingEnd {
-		return snap, math.Int{}, types.ErrNoVoting.Wrapf("voting on proposal %d has ended", proposalID)
+		return snap, math.Int{}, 0, types.ErrNoVoting.Wrapf("voting on proposal %d has ended", proposalID)
 	}
 	// The snapshot outlives a proposal x/gov ended early (MsgCancelProposal
 	// deletes it): no tally will run, so no vote is taken (audit C-7).
 	if k.gov.k != nil {
 		prop, err := k.gov.k.Proposals.Get(ctx, proposalID)
 		if errors.Is(err, collections.ErrNotFound) {
-			return snap, math.Int{}, types.ErrNoVoting.Wrapf("proposal %d no longer exists", proposalID)
+			return snap, math.Int{}, 0, types.ErrNoVoting.Wrapf("proposal %d no longer exists", proposalID)
 		} else if err != nil {
-			return snap, math.Int{}, err
+			return snap, math.Int{}, 0, err
 		}
 		if prop.Status != v1.StatusVotingPeriod {
-			return snap, math.Int{}, types.ErrNoVoting.Wrapf("proposal %d is not in its voting period", proposalID)
+			return snap, math.Int{}, 0, types.ErrNoVoting.Wrapf("proposal %d is not in its voting period", proposalID)
 		}
 	}
 	if len(snap.Root) == 0 {
-		return snap, math.Int{}, types.ErrNoVoting.Wrap("the snapshot has no stake root (the tree was empty, or its roots were not recorded)")
+		return snap, math.Int{}, 0, types.ErrNoVoting.Wrap("the snapshot has no stake root (the tree was empty, or its roots were not recorded)")
 	}
-	supply, err := k.snapshotSupply(ctx, snap, valoper)
+	supply, scale, err := k.snapshotSupplyScaled(ctx, snap, valoper)
 	if err != nil {
-		return snap, math.Int{}, err
+		return snap, math.Int{}, 0, err
 	}
 	if !supply.IsPositive() {
-		return snap, math.Int{}, types.ErrNoVoting.Wrapf("%s had no derth when voting began", valoper)
+		return snap, math.Int{}, 0, types.ErrNoVoting.Wrapf("%s had no derth when voting began", valoper)
 	}
-	return snap, supply, nil
+	return snap, supply, scale, nil
+}
+
+// openSnapshot returns proposalID's snapshot and valoper's derth supply as of it.
+func (k Keeper) openSnapshot(ctx context.Context, proposalID uint64, valoper string) (types.ProposalSnapshot, math.Int, error) {
+	snap, supply, _, err := k.openSnapshotScaled(ctx, proposalID, valoper)
+	return snap, supply, err
 }
 
 // pruneCheckpoints deletes supply checkpoints no open snapshot can need:
@@ -363,7 +392,11 @@ func (k Keeper) pruneCheckpoints(ctx context.Context) error {
 		return err
 	}
 	for _, key := range dead {
-		if err := k.SupplyCheckpoints.Remove(ctx, collections.Join(key.K2(), key.K1())); err != nil {
+		ck := collections.Join(key.K2(), key.K1())
+		if err := k.SupplyCheckpoints.Remove(ctx, ck); err != nil {
+			return err
+		}
+		if err := k.ScaleCheckpoints.Remove(ctx, ck); err != nil {
 			return err
 		}
 		if err := k.CheckpointsBySeq.Remove(ctx, key); err != nil {

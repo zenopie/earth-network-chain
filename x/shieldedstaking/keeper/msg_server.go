@@ -83,19 +83,27 @@ func (k Keeper) executeDelegate(ctx sdk.Context, m *types.MsgDelegate) (*types.M
 	if err != nil {
 		return nil, err
 	}
-	if !bonded {
-		vs.PendingDelegation = vs.PendingDelegation.Add(paid.Amount)
-	}
-	vs.PendingDelegation = vs.PendingDelegation.Add(late)
-	vs.DerthSupply = vs.DerthSupply.Add(d)
-	if err := k.Validators.Set(ctx, m.Validator, vs); err != nil {
-		return nil, err
-	}
 	vc, err := k.vintageCtx(ctx)
 	if err != nil {
 		return nil, err
 	}
 	cur := vc.Resolve(m.Vintage) // the current month, or the previous one in its grace (checkDelegate)
+	vScale, err := k.lockVintageScale(ctx, m.Validator, cur)
+	if err != nil {
+		return nil, err
+	}
+	factor, err := scaleRatio(vs.Scale, vScale, m.Validator, cur)
+	if err != nil {
+		return nil, err
+	}
+	if !bonded {
+		vs.PendingDelegation = vs.PendingDelegation.Add(paid.Amount)
+	}
+	vs.PendingDelegation = vs.PendingDelegation.Add(late)
+	vs.DerthSupply = vs.DerthSupply.Add(d.MulRaw(int64(factor)))
+	if err := k.Validators.Set(ctx, m.Validator, vs); err != nil {
+		return nil, err
+	}
 	if err := k.addVintageSupply(ctx, m.Validator, cur, d); err != nil {
 		return nil, err
 	}
@@ -222,8 +230,12 @@ func (k msgServer) Undelegate(goCtx context.Context, m *types.MsgUndelegate) (*t
 	if err := k.checkpointSupply(ctx, &vs); err != nil {
 		return nil, err
 	}
+	factor, err := k.vintageFactor(ctx, m.Validator, vin)
+	if err != nil {
+		return nil, err
+	}
 	vs.PendingUndelegation = vs.PendingUndelegation.Add(u)
-	vs.DerthSupply = vs.DerthSupply.Sub(d)
+	vs.DerthSupply = vs.DerthSupply.Sub(d.MulRaw(int64(factor)))
 	if err := k.Validators.Set(ctx, m.Validator, vs); err != nil {
 		return nil, err
 	}

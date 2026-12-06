@@ -70,7 +70,13 @@ func (k Keeper) InitGenesis(ctx context.Context, gs types.GenesisState) error {
 		if _, err := k.valAddr(vs.Validator); err != nil {
 			return fmt.Errorf("genesis vintage supply: %w", err)
 		}
+		if !isValidScale(vs.Scale) {
+			return fmt.Errorf("genesis vintage supply %s/%d: invalid scale %d", vs.Validator, vs.Vintage, vs.Scale)
+		}
 		if err := k.VintageSupplies.Set(ctx, collections.Join(vs.Validator, vs.Vintage), vs.Supply); err != nil {
+			return err
+		}
+		if err := k.VintageScales.Set(ctx, collections.Join(vs.Validator, vs.Vintage), normalizeScale(vs.Scale)); err != nil {
 			return err
 		}
 	}
@@ -153,7 +159,14 @@ func (k Keeper) InitGenesis(ctx context.Context, gs types.GenesisState) error {
 		return err
 	}
 	for _, c := range gs.SupplyCheckpoints {
-		if err := k.SupplyCheckpoints.Set(ctx, collections.Join(c.Validator, c.Seq), c.Supply); err != nil {
+		if !isValidScale(c.Scale) {
+			return fmt.Errorf("genesis supply checkpoint %s/%d: invalid scale %d", c.Validator, c.Seq, c.Scale)
+		}
+		ck := collections.Join(c.Validator, c.Seq)
+		if err := k.SupplyCheckpoints.Set(ctx, ck, c.Supply); err != nil {
+			return err
+		}
+		if err := k.ScaleCheckpoints.Set(ctx, ck, normalizeScale(c.Scale)); err != nil {
 			return err
 		}
 		if err := k.CheckpointsBySeq.Set(ctx, collections.Join(c.Seq, c.Validator)); err != nil {
@@ -534,7 +547,15 @@ func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) 
 		return nil, err
 	}
 	if err := k.SupplyCheckpoints.Walk(ctx, nil, func(key collections.Pair[string, uint64], supply math.Int) (bool, error) {
-		gs.SupplyCheckpoints = append(gs.SupplyCheckpoints, types.SupplyCheckpoint{Validator: key.K1(), Seq: key.K2(), Supply: supply})
+		sc, err := k.ScaleCheckpoints.Get(ctx, key)
+		if errors.Is(err, collections.ErrNotFound) {
+			sc = 1
+		} else if err != nil {
+			return true, err
+		}
+		gs.SupplyCheckpoints = append(gs.SupplyCheckpoints, types.SupplyCheckpoint{
+			Validator: key.K1(), Seq: key.K2(), Supply: supply, Scale: normalizeScale(sc),
+		})
 		return false, nil
 	}); err != nil {
 		return nil, err
@@ -638,7 +659,13 @@ func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) 
 		return nil, err
 	}
 	if err := k.VintageSupplies.Walk(ctx, nil, func(key collections.Pair[string, uint32], s math.Int) (bool, error) {
-		gs.VintageSupplies = append(gs.VintageSupplies, types.VintageSupply{Validator: key.K1(), Vintage: key.K2(), Supply: s})
+		sc, err := k.VintageScale(ctx, key.K1(), key.K2())
+		if err != nil {
+			return true, err
+		}
+		gs.VintageSupplies = append(gs.VintageSupplies, types.VintageSupply{
+			Validator: key.K1(), Vintage: key.K2(), Supply: s, Scale: sc,
+		})
 		return false, nil
 	}); err != nil {
 		return nil, err
