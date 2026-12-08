@@ -54,6 +54,7 @@ type Keeper struct {
 	// stale queue retires the weight of pools that stop trading. See lp_rewards.go.
 	VolumeIndex    collections.Item[math.Int]
 	VolumeIndexDay collections.Item[uint64]
+	DailyFeeVolume collections.Item[math.Int]
 	PoolStaleQueue collections.KeySet[collections.Pair[int64, uint64]]
 	PoolStaleDue   collections.Map[uint64, int64]
 
@@ -124,6 +125,7 @@ func NewKeeper(
 
 		VolumeIndex:    collections.NewItem(sb, types.VolumeIndexKey, "volume_index", sdk.IntValue),
 		VolumeIndexDay: collections.NewItem(sb, types.VolumeIndexDayKey, "volume_index_day", collections.Uint64Value),
+		DailyFeeVolume: collections.NewItem(sb, types.DailyFeeVolumeKey, "daily_fee_volume", sdk.IntValue),
 		PoolStaleQueue: collections.NewKeySet(sb, types.PoolStaleQueueKey, "pool_stale_queue",
 			collections.PairKeyCodec(collections.Int64Key, collections.Uint64Key)),
 		PoolStaleDue: collections.NewMap(sb, types.PoolStaleDueKey, "pool_stale_due", collections.Uint64Key, collections.Int64Value),

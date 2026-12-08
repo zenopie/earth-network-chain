@@ -12,9 +12,16 @@ message Params {
   option (amino.name) = "earth/x/dex/Params";
   option (gogoproto.equal) = true;
 
-  // swap_fee is the swap fee as a percentage (points of percent): "0.3" means a
-  // 0.3% fee. It is charged in ERTH on every hop; half stays in the pool for the
-  // liquidity providers and half is burned.
+  // swap_fee is the maximum (and launch) swap fee as a percentage (points of
+  // percent): "0.3" means a 0.3% fee. It is charged in ERTH on every hop; half
+  // stays in the pool for the liquidity providers and half is burned.
+  //
+  // The live fee applied to swaps starts here and slides down toward
+  // min_swap_fee as chain-wide DEX volume grows (recomputed once per UTC day
+  // alongside the volume index), keeping low-volume pools defended against
+  // LP-reward wash trading while tightening automatically toward institutional
+  // spreads as adoption scales. Setting min_swap_fee equal to swap_fee pins
+  // the fee here and disables the slide.
   string swap_fee = 1 [
     (cosmos_proto.scalar) = "cosmos.Dec",
     (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
@@ -47,4 +54,22 @@ message Params {
   // multiple times that window. Zero falls back to the compiled-in default; an
   // unset cap must not mean an absent one.
   uint64 volume_depth_cap_per_day = 3;
+
+  // min_swap_fee is the floor of the flat reflexive swap fee, as a percentage:
+  // "0.02" means 0.02% (2 bps per hop, 4 bps for a two-hop swap). Unset (empty
+  // in proto/JSON) falls back to DefaultMinSwapFee (0.02%), capped at swap_fee.
+  // Must not be negative and must not exceed swap_fee.
+  string min_swap_fee = 4 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+
+  // swap_fee_safety_bps is the wash-trade safety multiplier in basis points
+  // (10000 = 1.0x). The reflexive fee targets
+  //   fee/2 >= (swap_fee_safety_bps / 10000) * (daily_pillar_emission / daily_volume)
+  // so burning half of every swap fee always costs strictly more than the
+  // maximum Groundworks LP reward that volume can earn. Zero falls back to
+  // DefaultSwapFeeSafetyBps (12500 = 1.25x). When set, must be in [10000, 100000].
+  uint64 swap_fee_safety_bps = 5;
 }

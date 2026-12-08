@@ -148,12 +148,12 @@ func (k Keeper) QuoteHubToToken(ctx context.Context, tokenDenom string, amountEr
 	if !amountErthIn.IsPositive() {
 		return math.Int{}, errorsmod.Wrap(types.ErrInvalidAmount, "amount must be positive")
 	}
-	params, err := k.Params.Get(ctx)
+	fee, err := k.CurrentSwapFee(ctx)
 	if err != nil {
 		return math.Int{}, err
 	}
 	cacheCtx, _ := sdk.UnwrapSDKContext(ctx).CacheContext() // writes intentionally discarded
-	out, _, _, err := k.hopHubToToken(cacheCtx, tokenDenom, amountErthIn, params.SwapFee)
+	out, _, _, err := k.hopHubToToken(cacheCtx, tokenDenom, amountErthIn, fee)
 	if err != nil {
 		return math.Int{}, err
 	}

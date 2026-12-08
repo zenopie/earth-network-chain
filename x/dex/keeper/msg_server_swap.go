@@ -159,11 +159,10 @@ func (k Keeper) swapExactInFees(ctx context.Context, from, to swapParty, tokenIn
 	if err != nil {
 		return sdk.Coin{}, swapFees{}, err
 	}
-	params, err := k.Params.Get(ctx)
+	fee, err := k.CurrentSwapFee(ctx)
 	if err != nil {
 		return sdk.Coin{}, swapFees{}, err
 	}
-	fee := params.SwapFee
 
 	// Escrow the input.
 	if err := trader.escrow(ctx, k, sdk.NewCoins(tokenIn)); err != nil {

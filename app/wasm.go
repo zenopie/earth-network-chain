@@ -130,6 +130,9 @@ func wasmAcceptedQueries() wasmkeeper.AcceptedQueries {
 		"/earth.dex.v1.Query/Params": func() proto.Message {
 			return &dexmoduletypes.QueryParamsResponse{}
 		},
+		"/earth.dex.v1.Query/SwapFee": func() proto.Message {
+			return &dexmoduletypes.QuerySwapFeeResponse{}
+		},
 		// The swap itself priced in a discarded cache (pending LP rewards
 		// settled first): bounded work, two pools at most, gas metered
 		// against the caller like any other read.

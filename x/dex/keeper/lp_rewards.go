@@ -215,28 +215,66 @@ func (k Keeper) AdvanceVolumeIndex(ctx context.Context) error {
 	}
 	if last == 0 {
 		// First block this has seen: anchor the index without compounding from
-		// the unix epoch.
+		// the unix epoch, and snapshot the day's starting volume for the
+		// reflexive swap fee if genesis did not already supply one.
+		if _, err := k.DailyFeeVolume.Get(ctx); errors.Is(err, collections.ErrNotFound) {
+			idx, err := k.getVolumeIndex(ctx)
+			if err != nil {
+				return err
+			}
+			unscaled, err := k.unscaledTotalVolume(ctx, idx)
+			if err != nil {
+				return err
+			}
+			if err := k.DailyFeeVolume.Set(ctx, unscaled); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
 		return k.VolumeIndexDay.Set(ctx, day)
 	}
 	if day <= last {
 		return nil
 	}
 
-	steps := day - last
-	if steps > types.VolumeIndexMaxCatchUpDays {
-		steps = types.VolumeIndexMaxCatchUpDays
-	}
 	idx, err := k.getVolumeIndex(ctx)
 	if err != nil {
 		return err
 	}
-	for i := uint64(0); i < steps; i++ {
-		idx = idx.MulRaw(types.VolumeDecayWindowDays).QuoRaw(types.VolumeDecayWindowDays - 1)
-	}
+	idx = advanceIndexSteps(idx, day-last)
 	if err := k.VolumeIndex.Set(ctx, idx); err != nil {
 		return err
 	}
-	return k.VolumeIndexDay.Set(ctx, day)
+	if err := k.VolumeIndexDay.Set(ctx, day); err != nil {
+		return err
+	}
+
+	// Snapshot the newly decayed unscaled volume before any trade on the new
+	// UTC day adds to LpTotalVolume, fixing today's reflexive swap fee.
+	unscaled, err := k.unscaledTotalVolume(ctx, idx)
+	if err != nil {
+		return err
+	}
+	prevVol, err := k.DailyFeeVolume.Get(ctx)
+	if err != nil && !errors.Is(err, collections.ErrNotFound) {
+		return err
+	}
+	if err := k.DailyFeeVolume.Set(ctx, unscaled); err != nil {
+		return err
+	}
+	if params, err := k.Params.Get(ctx); err == nil {
+		prevFee := ComputeReflexiveSwapFee(params, prevVol)
+		newFee := ComputeReflexiveSwapFee(params, unscaled)
+		if !newFee.Equal(prevFee) {
+			sdk.UnwrapSDKContext(ctx).EventManager().EmitEvent(sdk.NewEvent(
+				"swap_fee_updated",
+				sdk.NewAttribute("swap_fee", newFee.String()),
+				sdk.NewAttribute("daily_fee_volume", unscaled.String()),
+			))
+		}
+	}
+	return nil
 }
 
 func dayOf(blockTime time.Time) uint64 { return uint64(blockTime.Unix()) / 86400 }

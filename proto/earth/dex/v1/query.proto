@@ -65,6 +65,13 @@ service Query {
   rpc SimulateSwapExactIn(QuerySimulateSwapExactInRequest) returns (QuerySimulateSwapExactInResponse) {
     option (google.api.http).get = "/earth/dex/v1/simulate_swap_exact_in";
   }
+
+  // SwapFee returns the live flat reflexive swap fee in force for the current
+  // UTC day, along with the governance bounds and volume snapshot that produced
+  // it.
+  rpc SwapFee(QuerySwapFeeRequest) returns (QuerySwapFeeResponse) {
+    option (google.api.http).get = "/earth/dex/v1/swap_fee";
+  }
 }
 // QueryParamsRequest is request type for the Query/Params RPC method.
 message QueryParamsRequest {}
@@ -191,6 +198,39 @@ message QuerySimulateSwapExactInResponse {
   // token): half stays in the pools for LPs, half (erth_burned) is burned.
   cosmos.base.v1beta1.Coin fee = 2 [(gogoproto.nullable) = false];
   string erth_burned = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// QuerySwapFeeRequest is the request type for Query/SwapFee.
+message QuerySwapFeeRequest {}
+
+// QuerySwapFeeResponse reports the live reflexive swap fee in force today.
+message QuerySwapFeeResponse {
+  // swap_fee is the effective swap fee percentage charged per hop today
+  // (e.g. "0.3" = 0.3%, "0.02" = 0.02%).
+  string swap_fee = 1 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // min_swap_fee is the effective floor percentage from params.
+  string min_swap_fee = 2 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // max_swap_fee is the ceiling percentage from params (params.swap_fee).
+  string max_swap_fee = 3 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // daily_fee_volume is the unscaled 14-day-weighted ERTH volume snapshot (in
+  // uerth) for the current UTC day that produced swap_fee.
+  string daily_fee_volume = 4 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false

@@ -142,6 +142,12 @@ var (
 	// PoolStaleDueKey is the reverse lookup, so a pool that trades again can find
 	// and move its own due date without searching the queue.
 	PoolStaleDueKey = collections.NewPrefix("pool_stale_due") // pool id -> due unix
+
+	// DailyFeeVolumeKey stores the unscaled 14-day-weighted ERTH volume (in
+	// uerth) snapshotted at the start of VolumeIndexDay. Every swap, quote, and
+	// POL burn during that UTC day computes the reflexive swap fee from this
+	// snapshot so the fee never drifts mid-day or mid-block.
+	DailyFeeVolumeKey = collections.NewPrefix("daily_fee_volume")
 )
 
 const (
@@ -237,6 +243,22 @@ const (
 	// one sweep slot per retry, and the retries thin out geometrically.
 	LpUnbondRetryBaseSeconds = 3600
 	LpUnbondRetryMaxShift    = 8
+
+	// SwapFeeBpsDenominator is 100% in basis points (10000 = 1.0x) for
+	// swap_fee_safety_bps.
+	SwapFeeBpsDenominator uint64 = 10_000
+
+	// DefaultSwapFeeSafetyBps is 1.25x (12500 bps): the burned half of the
+	// reflexive swap fee stays 25% above the maximum Groundworks LP reward
+	// per unit of ERTH volume, keeping wash trading strictly negative-EV across
+	// the entire reflexive curve.
+	DefaultSwapFeeSafetyBps uint64 = 12_500
+
+	// MinSwapFeeSafetyBps (1.0x) and MaxSwapFeeSafetyBps (10.0x) bound
+	// governance's wash-trade safety multiplier. Below 1.0x the burned fee
+	// would fall below the maximum Groundworks LP reward per unit of volume.
+	MinSwapFeeSafetyBps uint64 = 10_000
+	MaxSwapFeeSafetyBps uint64 = 100_000
 )
 
 // LpUnbondRetryDelay is how long after its attempts-th failure a payout is

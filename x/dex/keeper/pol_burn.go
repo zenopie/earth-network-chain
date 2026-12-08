@@ -202,11 +202,11 @@ func (k Keeper) retirePolShares(ctx context.Context, b types.PolBurn, slice math
 		burnToken = outToken
 	} else if outToken.Amount.IsPositive() {
 		if pool.ReserveErth.Amount.IsPositive() && pool.ReserveToken.Amount.IsPositive() {
-			params, err := k.Params.Get(ctx)
+			fee, err := k.CurrentSwapFee(ctx)
 			if err != nil {
 				return sdk.Coin{}, sdk.Coin{}, err
 			}
-			hop := swapTokenForHub(pool.ReserveErth.Amount, pool.ReserveToken.Amount, outToken.Amount, params.SwapFee)
+			hop := swapTokenForHub(pool.ReserveErth.Amount, pool.ReserveToken.Amount, outToken.Amount, fee)
 			pool.ReserveErth = sdk.NewCoin(pool.ReserveErth.Denom, hop.newReserveErth)
 			pool.ReserveToken = sdk.NewCoin(pool.ReserveToken.Denom, hop.newReserveToken)
 			buybackBurn := hop.amountOut.Add(hop.burnErth)

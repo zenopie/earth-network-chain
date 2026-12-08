@@ -72,6 +72,15 @@ message GenesisState {
   // Restarting them at zero would read a window spanning the import as a
   // negative average (audit 5 L-DX3), and the buyback would skip it.
   repeated PriceAccumulator price_accumulators = 11 [(gogoproto.nullable) = false];
+
+  // daily_fee_volume is the unscaled 14-day-weighted ERTH volume (in uerth)
+  // snapshotted at the start of volume_index_day to fix today's reflexive swap
+  // fee across every block of the UTC day. Empty/zero means unset.
+  string daily_fee_volume = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
 }
 
 // PriceAccumulator is one pool's TWAP accumulator.

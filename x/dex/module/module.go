@@ -135,6 +135,9 @@ func (AppModule) ConsensusVersion() uint64 { return 1 }
 // other writes are still ahead of it rather than after. The volume-index rebase
 // follows it, so pools the sweep just retired are not walked twice.
 func (am AppModule) EndBlock(ctx context.Context) error {
+	if err := am.keeper.AdvanceVolumeIndex(ctx); err != nil {
+		return err
+	}
 	if err := am.keeper.SweepMaturedUnbondings(ctx); err != nil {
 		return err
 	}

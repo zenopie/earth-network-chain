@@ -56,10 +56,21 @@ type Upgrade struct {
 // snapshot supply preservation, and halt-emission accrual caps.
 const UpgradeV1_5_0 = "v1.5.0"
 
+// UpgradeV1_7_0 introduces the flat reflexive DEX swap fee (x/dex): one
+// universal swap fee per hop that starts at params.swap_fee (0.30%) and
+// compresses automatically once per UTC day toward params.min_swap_fee
+// (0.02%, 2 bps) as chain-wide DEX volume grows, while keeping wash-trading
+// Groundworks LP rewards strictly negative-EV across the curve. Adds
+// Query/SwapFee (also allowlisted for CosmWasm). Existing stored Params decode
+// nil/zero for the new fields and fall back to compiled-in defaults via
+// *OrDefault(), so no state migration is required.
+const UpgradeV1_7_0 = "v1.7.0"
+
 var Upgrades = []Upgrade{
 	{Name: UpgradeV1_4_0, CreateHandler: v1_4_0Handler},
 	{Name: UpgradeV1_5_0, CreateHandler: defaultUpgradeHandler},
 	{Name: UpgradeV1_6_0, CreateHandler: v1_6_0Handler},
+	{Name: UpgradeV1_7_0, CreateHandler: defaultUpgradeHandler},
 }
 
 // setupUpgrades registers the upgrade handlers and, if the node is restarting

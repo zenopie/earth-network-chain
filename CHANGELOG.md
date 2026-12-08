@@ -11,6 +11,26 @@ This project follows [semantic versioning](https://semver.org). For a chain that
 means: **any consensus-affecting change is breaking**, whatever the diff looks
 like, because nodes running different versions cannot agree.
 
+## [v1.7.0]
+
+Consensus-breaking: governance upgrade `v1.7.0` (handler in `app/upgrades.go`).
+Backwards-compatible with existing wallets (no circuit or transaction format
+changes; existing wallets continue quoting via `SimulateSwapExactIn` or
+`params.swap_fee`).
+
+### Added
+
+- **Flat reflexive DEX swap fee (`x/dex`)**: One universal swap fee per hop
+  across every pool, recomputed once per UTC day from the prior day's decayed
+  14-day chain-wide ERTH volume (`DailyFeeVolume`). Starts at `params.swap_fee`
+  (`0.30%`) and compresses smoothly toward `params.min_swap_fee` (`0.02%`,
+  2 bps per hop) as volume scales, targeting `fee/2 >= safety * (86,400 ERTH /
+  daily_volume)` (`params.swap_fee_safety_bps`, default `12500` = `1.25x`) so
+  LP-reward wash trading remains strictly negative-EV across the entire curve.
+- **`Query/SwapFee`** (`/earth/dex/v1/swap_fee`, CLI `earthd q dex swap-fee`,
+  allowlisted for CosmWasm in `app/wasm.go`): reports the live effective swap
+  fee, governance floor/ceiling, and daily volume snapshot.
+
 ## [v1.5.0]
 
 Consensus-breaking: governance upgrade `v1.5.0` (handler in `app/upgrades.go`).

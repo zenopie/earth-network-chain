@@ -17,6 +17,7 @@ func DefaultGenesis() *GenesisState {
 		PoolMap:          []Pool{},
 		PendingLpRewards: math.ZeroInt(),
 		VolumeIndex:      math.ZeroInt(),
+		DailyFeeVolume:   math.ZeroInt(),
 	}
 }
 
@@ -269,6 +270,9 @@ func (gs GenesisState) Validate() error {
 	}
 	if !gs.VolumeIndex.IsNil() && gs.VolumeIndex.IsNegative() {
 		return fmt.Errorf("volume_index must not be negative, got %s", gs.VolumeIndex)
+	}
+	if !gs.DailyFeeVolume.IsNil() && gs.DailyFeeVolume.IsNegative() {
+		return fmt.Errorf("daily_fee_volume must not be negative, got %s", gs.DailyFeeVolume)
 	}
 	pools := make(map[uint64]struct{}, len(gs.PoolMap))
 	for _, p := range gs.PoolMap {

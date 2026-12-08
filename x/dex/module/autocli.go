@@ -18,6 +18,11 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					Short:     "Shows the parameters of the module",
 				},
 				{
+					RpcMethod: "SwapFee",
+					Use:       "swap-fee",
+					Short:     "Shows the live reflexive swap fee in force for the current UTC day",
+				},
+				{
 					RpcMethod: "ListPool",
 					Use:       "list-pool",
 					Short:     "List all pool",

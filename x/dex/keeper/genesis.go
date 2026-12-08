@@ -68,6 +68,11 @@ func (k Keeper) InitGenesis(ctx context.Context, genState types.GenesisState) er
 			return err
 		}
 	}
+	if !genState.DailyFeeVolume.IsNil() && genState.DailyFeeVolume.IsPositive() {
+		if err := k.DailyFeeVolume.Set(ctx, genState.DailyFeeVolume); err != nil {
+			return err
+		}
+	}
 	// Every pool with volume has to be on the staleness clock or it is never
 	// swept. A genesis that predates carrying the queue gets a fresh timer from
 	// the genesis block, which is the most a pool could have had left anyway.
@@ -257,6 +262,11 @@ func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) 
 	}
 	if d, err := k.VolumeIndexDay.Get(ctx); err == nil {
 		genesis.VolumeIndexDay = d
+	} else if !errors.Is(err, collections.ErrNotFound) {
+		return nil, err
+	}
+	if v, err := k.DailyFeeVolume.Get(ctx); err == nil {
+		genesis.DailyFeeVolume = v
 	} else if !errors.Is(err, collections.ErrNotFound) {
 		return nil, err
 	}

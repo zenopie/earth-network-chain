@@ -6,8 +6,13 @@ import (
 	"cosmossdk.io/math"
 )
 
-// DefaultSwapFee is the default swap fee as a percentage: 0.3 means 0.3%.
+// DefaultSwapFee is the default maximum (and launch) swap fee as a percentage:
+// 0.3 means 0.3%.
 var DefaultSwapFee = math.LegacyNewDecWithPrec(3, 1) // 0.3
+
+// DefaultMinSwapFee is the default Wall Street floor of the flat reflexive swap
+// fee: 0.02 means 0.02% (2 bps per hop, 4 bps for a two-hop swap).
+var DefaultMinSwapFee = math.LegacyNewDecWithPrec(2, 2) // 0.02
 
 // MaxSwapFee is the maximum allowed swap fee as a percentage: 10 means 10%.
 var MaxSwapFee = math.LegacyNewDec(10)
@@ -47,12 +52,41 @@ func (p Params) VolumeDepthCapPerDayOrDefault() uint64 {
 	return p.VolumeDepthCapPerDay
 }
 
+// MinSwapFeeOrDefault returns the reflexive swap fee floor. An unset (nil)
+// field — such as a genesis or stored Params predating this field — falls back
+// to DefaultMinSwapFee, capped at SwapFee so a low SwapFee ceiling never has a
+// floor above it. An explicit zero is honoured.
+func (p Params) MinSwapFeeOrDefault() math.LegacyDec {
+	if p.MinSwapFee.IsNil() {
+		if !p.SwapFee.IsNil() && p.SwapFee.LT(DefaultMinSwapFee) {
+			return p.SwapFee
+		}
+		return DefaultMinSwapFee
+	}
+	return p.MinSwapFee
+}
+
+// SwapFeeSafetyBpsOrDefault returns the wash-trade safety multiplier in basis
+// points, reading zero as "unset, use DefaultSwapFeeSafetyBps".
+func (p Params) SwapFeeSafetyBpsOrDefault() uint64 {
+	if p.SwapFeeSafetyBps == 0 {
+		return DefaultSwapFeeSafetyBps
+	}
+	return p.SwapFeeSafetyBps
+}
+
 // NewParams creates a new Params instance.
 func NewParams(swapFee math.LegacyDec, lpUnbondingSeconds uint64) Params {
+	minFee := DefaultMinSwapFee
+	if !swapFee.IsNil() && swapFee.LT(minFee) {
+		minFee = swapFee
+	}
 	return Params{
 		SwapFee:              swapFee,
 		LpUnbondingSeconds:   lpUnbondingSeconds,
 		VolumeDepthCapPerDay: DefaultVolumeDepthCapPerDay,
+		MinSwapFee:           minFee,
+		SwapFeeSafetyBps:     DefaultSwapFeeSafetyBps,
 	}
 }
 
@@ -71,6 +105,18 @@ func (p Params) Validate() error {
 	}
 	if p.SwapFee.GT(MaxSwapFee) {
 		return fmt.Errorf("swap fee %s%% exceeds maximum of %s%%", p.SwapFee, MaxSwapFee)
+	}
+	if !p.MinSwapFee.IsNil() {
+		if p.MinSwapFee.IsNegative() {
+			return fmt.Errorf("min swap fee %s%% must not be negative", p.MinSwapFee)
+		}
+		if p.MinSwapFee.GT(p.SwapFee) {
+			return fmt.Errorf("min swap fee %s%% exceeds swap fee %s%%", p.MinSwapFee, p.SwapFee)
+		}
+	}
+	if p.SwapFeeSafetyBps != 0 && (p.SwapFeeSafetyBps < MinSwapFeeSafetyBps || p.SwapFeeSafetyBps > MaxSwapFeeSafetyBps) {
+		return fmt.Errorf("swap_fee_safety_bps must be 0 (default) or in %d..%d, got %d",
+			MinSwapFeeSafetyBps, MaxSwapFeeSafetyBps, p.SwapFeeSafetyBps)
 	}
 	// Zero is allowed and means withdrawals settle on the next block, which is
 	// the behaviour from before unbonding existed.
