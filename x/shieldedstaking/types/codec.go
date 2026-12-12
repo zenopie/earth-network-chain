@@ -5,8 +5,8 @@ import (
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/msgservice"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
+
+	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
 )
 
 func RegisterInterfaces(registrar codectypes.InterfaceRegistry) {
@@ -25,16 +25,21 @@ func RegisterInterfaces(registrar codectypes.InterfaceRegistry) {
 // Every private msg has no signers (see x/shielded/types.ProvideSendGetSigners).
 // depinject collects signing.CustomGetSigner one provider at a time, hence one
 // function per msg.
-func noSigners(name string) signing.CustomGetSigner {
-	return signing.CustomGetSigner{
-		MsgType: protoreflect.FullName("earth.shieldedstaking.v1." + name),
-		Fn:      func(proto.Message) ([][]byte, error) { return [][]byte{}, nil },
-	}
+func ProvideDelegateGetSigners() signing.CustomGetSigner {
+	return shieldedtypes.NoSigners("earth.shieldedstaking.v1.MsgDelegate")
 }
-
-func ProvideDelegateGetSigners() signing.CustomGetSigner   { return noSigners("MsgDelegate") }
-func ProvideRestakeGetSigners() signing.CustomGetSigner    { return noSigners("MsgRestake") }
-func ProvideUndelegateGetSigners() signing.CustomGetSigner { return noSigners("MsgUndelegate") }
-func ProvideStakeVoteGetSigners() signing.CustomGetSigner  { return noSigners("MsgStakeVote") }
-func ProvideRedelegateGetSigners() signing.CustomGetSigner { return noSigners("MsgRedelegate") }
-func ProvideCheckInGetSigners() signing.CustomGetSigner    { return noSigners("MsgCheckIn") }
+func ProvideRestakeGetSigners() signing.CustomGetSigner {
+	return shieldedtypes.NoSigners("earth.shieldedstaking.v1.MsgRestake")
+}
+func ProvideUndelegateGetSigners() signing.CustomGetSigner {
+	return shieldedtypes.NoSigners("earth.shieldedstaking.v1.MsgUndelegate")
+}
+func ProvideStakeVoteGetSigners() signing.CustomGetSigner {
+	return shieldedtypes.NoSigners("earth.shieldedstaking.v1.MsgStakeVote")
+}
+func ProvideRedelegateGetSigners() signing.CustomGetSigner {
+	return shieldedtypes.NoSigners("earth.shieldedstaking.v1.MsgRedelegate")
+}
+func ProvideCheckInGetSigners() signing.CustomGetSigner {
+	return shieldedtypes.NoSigners("earth.shieldedstaking.v1.MsgCheckIn")
+}

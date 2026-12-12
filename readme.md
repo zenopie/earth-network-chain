@@ -544,7 +544,7 @@ darwin_arm64 library is committed, other platforms build it first.
 (cd third_party/barretenberg-go && ./scripts/build-wrapper.sh --platform linux_amd64)
 
 make install                # earthd into $GOBIN
-go vet ./... && go test ./...   # what CI runs (make test adds govulncheck)
+go vet ./... && go test ./...   # what CI runs (same as make test; make govulncheck runs separately)
 make genesis-check          # networks/genesis.json is reproducible from its sources
 scripts/testnet-3val.sh up  # local 3-validator chain from networks/genesis.json
 ```

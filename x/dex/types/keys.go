@@ -25,6 +25,9 @@ const (
 // ParamsKey is the prefix to retrieve all Params
 var ParamsKey = collections.NewPrefix("p_dex")
 
+// PoolKey is the prefix to retrieve all Pool
+var PoolKey = collections.NewPrefix("pool/value/")
+
 // PoolSeqKey is the prefix for the pool id sequence counter.
 var PoolSeqKey = collections.NewPrefix("pool_seq")
 

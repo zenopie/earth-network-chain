@@ -108,8 +108,8 @@ func (app *App) setupUpgrades() {
 // Suitable for any upgrade that changes logic or parameters but not the set of
 // modules.
 //
-// The shape every upgrade starts from, and what scripts/rehearse-*.sh splice
-// into Upgrades (so nothing in the Go tree calls it).
+// Used by migration-only upgrades in Upgrades, and spliced in by
+// scripts/rehearse-*.sh.
 func defaultUpgradeHandler(app *App) upgradetypes.UpgradeHandler {
 	return func(ctx context.Context, _ upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 		return app.ModuleManager.RunMigrations(ctx, app.Configurator(), fromVM)

@@ -25,7 +25,7 @@
 #   scripts/build-genesis.sh --check      rebuild and diff; fail if it drifted
 #   scripts/build-genesis.sh -o out.json  write somewhere else
 #
-# Verify with: go test ./deploy/...
+# Verify with: go test ./networks/...
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

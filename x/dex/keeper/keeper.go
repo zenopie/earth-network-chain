@@ -38,7 +38,7 @@ type Keeper struct {
 	// them. Pointer to func so every copy of the keeper shares registration.
 	communityPoolSink *func(context.Context, sdk.Coins) error
 	Pool              collections.Map[uint64, types.Pool]
-	PoolSeq  collections.Sequence
+	PoolSeq           collections.Sequence
 	// PoolByToken indexes the spoke token denom to its pool id (one pool per token).
 	PoolByToken collections.Map[string, uint64]
 
@@ -102,12 +102,12 @@ func NewKeeper(
 	sb := collections.NewSchemaBuilder(storeService)
 
 	k := Keeper{
-		storeService:  storeService,
-		cdc:           cdc,
-		addressCodec:  addressCodec,
-		authority:     authority,
-		bankKeeper:    bankKeeper,
-		stakingKeeper: stakingKeeper,
+		storeService:      storeService,
+		cdc:               cdc,
+		addressCodec:      addressCodec,
+		authority:         authority,
+		bankKeeper:        bankKeeper,
+		stakingKeeper:     stakingKeeper,
 		burnRecorder:      burnRecorder,
 		shielded:          shielded,
 		communityPoolSink: new(func(context.Context, sdk.Coins) error),
