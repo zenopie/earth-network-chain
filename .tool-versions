@@ -1,0 +1,3 @@
+# Compatible with asdf and mise.
+# ZK circuit tests additionally require nargo and bb v5.0.0-final (in lockstep with third_party/barretenberg-go).
+golang 1.25.10
