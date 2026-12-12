@@ -43,9 +43,14 @@ func TestCheckInProof(t *testing.T) {
 	require.NoError(t, err)
 
 	amount := uint64(1_500 * ssErth)
+	fromScale, err := e.app.ShieldedStakingKeeper.VintageScale(e.ctx(), e.valoper(vB), jan)
+	require.NoError(t, err)
+	toScale, err := e.app.ShieldedStakingKeeper.BookScale(e.ctx(), e.valoper(vB))
+	require.NoError(t, err)
+	creditAmount := amount * (toScale / fromScale)
 	p := e.feeOnly()
 	sp := e.stake(&stakePlan{denom: dn.denom, ins: []*snote{dn}, vOut: amount, out: e.freshStake(dn.denom, dn.amount-amount),
-		credit: &creditLane{denom: febDenom, vIn: amount}})
+		credit: &creditLane{denom: febDenom, vIn: creditAmount}})
 	require.False(t, sp.credit.out.labelled(), "a check-in's credit carries no label")
 	m := &sstypes.MsgCheckIn{Bundle: p.b, Validator: e.valoper(vB), FromVintage: jan, Amount: amount, Stake: sp.proof}
 	e.prove(m, p)
@@ -64,14 +69,14 @@ func TestCheckInProof(t *testing.T) {
 	require.True(t, sp.credit.out.known)
 	require.Equal(t, febDenom, sp.credit.out.denom)
 	require.Equal(t, math.NewIntFromUint64(dn.amount-amount), e.vsupply(vB, jan))
-	require.Equal(t, math.NewIntFromUint64(amount), e.vsupply(vB, feb))
+	require.Equal(t, math.NewIntFromUint64(creditAmount), e.vsupply(vB, feb))
 	b1, s1, err := e.app.ShieldedStakingKeeper.Backing(e.ctx(), e.valoper(vB))
 	require.NoError(t, err)
 	require.Equal(t, s0, s1)
 	require.True(t, b1.GTE(b0), "no value moved (rewards only)")
 	ev := eventsOf(res.Events, sstypes.EventTypeCheckIn)
 	require.Len(t, ev, 1)
-	require.Equal(t, strconv.FormatUint(amount, 10), ev[0]["derth"])
+	require.Equal(t, strconv.FormatUint(creditAmount, 10), ev[0]["derth"])
 	e.invariants()
 
 	// The same proof again: its nullifiers are spent.

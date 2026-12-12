@@ -528,9 +528,10 @@ func TestOrphanDelegationToCommunityPool(t *testing.T) {
 // F4: a donation to a validator's rewards pool (MsgDepositValidatorRewardsPool)
 // raises the rate of its derth. Against a book reduced to 1 derth it made
 // the next delegation round to almost nothing, the loss going to the 1
-// derth's holder. A delegation must now mint at least min_delegation derth,
-// so its rounding loss is at most a millionth of it; one too small for that
-// is refused, not rounded away.
+// derth's holder. v1.6.0 removed the min_delegation floor in favor of
+// per-vintage scaling; checkCredit still refuses both a zero-derth round-down
+// and any pre-donation quote whose credited derth exceeds what the inflated
+// rate buys, so a delegation is refused rather than silently rounded away.
 func TestDonationInflationHarmless(t *testing.T) {
 	e := initStakeEnv(t)
 	e.fundPoolDirect(10_000 * ssErth)
@@ -556,9 +557,19 @@ func TestDonationInflationHarmless(t *testing.T) {
 	t.Logf("after the donation: backing %s for %s derth", b, s)
 	require.True(t, b.GT(math.NewInt(1000)))
 
+	// A pre-donation 1:1 quote is refused because the inflated rate buys far fewer derth than it credits.
 	m := fakeDelegateMsg(e.valoper(v), uint64(100*ssErth), "victim")
 	_, err = e.tryFakeDelegate(m)
-	require.ErrorContains(t, err, "less than the minimum")
+	require.ErrorContains(t, err, "it credits")
+	// Even with v1.6.0's zero min_delegation, a delegation too small to buy 1 derth is refused rather than rounded to 0.
+	p, err := e.app.ShieldedStakingKeeper.Params.Get(e.ctx())
+	require.NoError(t, err)
+	p.MinDelegation = math.ZeroInt()
+	require.NoError(t, e.app.ShieldedStakingKeeper.Params.Set(e.ctx(), p))
+	tiny := fakeDelegateMsg(e.valoper(v), 100, "tiny")
+	tiny.Derth = 1
+	_, err = e.tryFakeDelegate(tiny)
+	require.ErrorContains(t, err, "buys 0 derth")
 	// a delegation that mints enough loses under a millionth to rounding
 	big := b.MulRaw(ssErth).Add(b).Uint64()
 	e.fundPoolDirect(int64(big) + ssErth)
