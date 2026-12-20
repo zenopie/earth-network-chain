@@ -109,6 +109,9 @@ func wasmAcceptedQueries() wasmkeeper.AcceptedQueries {
 		"/earth.shielded.v1.Query/Nullifier": func() proto.Message {
 			return &shieldedmoduletypes.QueryNullifierResponse{}
 		},
+		"/earth.shielded.v1.Query/VaultBalances": func() proto.Message {
+			return &shieldedmoduletypes.QueryVaultBalancesResponse{}
+		},
 
 		// x/shieldedstaking — the epoch and one validator's live rate and
 		// derth supply (what a derth note is worth), keyed lookups both.
@@ -331,8 +334,35 @@ func (app *App) registerWasmKeeper(appOpts servertypes.AppOptions) error {
 		// the keeper is a value holding collections that reference the store
 		// service, so copying it here is the same keeper.
 		wasmkeeper.WithMessageHandlerDecorator(func(old wasmkeeper.Messenger) wasmkeeper.Messenger {
-			return burnRecorder{inner: old, earth: app.EarthKeeper}
+			return earthCustomMessenger{
+				inner:    burnRecorder{inner: old, earth: app.EarthKeeper},
+				shielded: app.ShieldedKeeper,
+				bank:     app.BankKeeper,
+				earth:    app.EarthKeeper,
+				dex:      app.DexKeeper,
+				wasm:     &app.WasmKeeper,
+			}
 		}),
+		// Expose generalizable, caller-isolated ZK proof-of-personhood membership
+		// verification to CosmWasm contracts via QueryRequest::Custom.
+		// Runs as a post-option decorator so it wraps the merged QueryPlugins
+		// AND receives the authenticated `caller` contract address directly from
+		// wasmd (cannot be spoofed by the contract).
+		wasmkeeper.WithQueryHandlerDecorator(func(old wasmkeeper.WasmVMQueryHandler) wasmkeeper.WasmVMQueryHandler {
+			return appMembershipQuerier{
+				inner:      old,
+				personhood: app.PersonhoodKeeper,
+				shielded:   app.ShieldedKeeper,
+			}
+		}),
+	)
+
+	app.ShieldedKeeper.RegisterPrivateAction(
+		shieldedmoduletypes.TypeMsgExecuteContractPrivate,
+		wasmPrivateActionHandler{
+			shielded: app.ShieldedKeeper,
+			wasm:     &app.WasmKeeper,
+		},
 	)
 
 	return nil

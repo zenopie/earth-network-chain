@@ -48,7 +48,7 @@ func (k Keeper) AssertInvariants(ctx context.Context) error {
 			return types.ErrInvariant.Wrapf("pool holds %s with no turnstile", c)
 		}
 	}
-	return nil
+	return k.AssertVaultInvariants(ctx)
 }
 
 // assertMoved checks the denoms whose turnstile moved this block, and clears

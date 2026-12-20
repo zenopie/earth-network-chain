@@ -280,6 +280,23 @@ func ProposeRemovalScope(optionID, day uint64) fr.Element {
 	return Scope("propose_removal", U64(optionID), U64(day))
 }
 
+// AppScope domain-separates a third-party CosmWasm contract's membership proof
+// scope from every protocol scope ("claim", "caretaker", "handle", "proposal",
+// "removal", "propose_removal") and isolates each contract address from every
+// other contract. The chain derives this from the authenticated CosmWasm caller
+// address, so no contract can probe a protocol nullifier or another contract's
+// nullifier.
+func AppScope(contractAddr string, appScope []byte) fr.Element {
+	return Scope("app", Bytes([]byte(contractAddr)), Bytes(appScope))
+}
+
+// AppSignal binds a third-party CosmWasm contract's membership proof to the
+// chain id, the authenticated calling contract address, and arbitrary payload
+// bytes, preventing cross-chain or cross-contract proof replay.
+func AppSignal(chainID, contractAddr string, payload []byte) fr.Element {
+	return H(TagSignal, Bytes([]byte("earth.app")), Bytes([]byte(chainID)), Bytes([]byte(contractAddr)), Bytes(payload))
+}
+
 // RegistrationBinding is what a passport proof's `address` public input
 // carries for MsgRegister: the identity commitment the chain will put in the
 // tree, the notes it will pay with their ciphertexts, and the referrer.

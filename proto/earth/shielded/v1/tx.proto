@@ -27,6 +27,12 @@ service Msg {
   // Send spends notes through a bundle: a private send, and optionally an
   // unshield to a transparent receiver. Unsigned; see MsgSend.
   rpc Send(MsgSend) returns (MsgSendResponse);
+
+  // ExecuteContractPrivate spends shielded notes through a bundle to execute a
+  // CosmWasm contract anonymously, crediting any released assets (including
+  // shielded-only denoms such as uanml) to the contract's wasm_vault balance.
+  // Unsigned; see MsgExecuteContractPrivate.
+  rpc ExecuteContractPrivate(MsgExecuteContractPrivate) returns (MsgExecuteContractPrivateResponse);
 }
 
 // MsgUpdateParams is the Msg/UpdateParams request type.
@@ -123,4 +129,46 @@ message MsgSend {
 // action order.
 message MsgSendResponse {
   repeated uint64 positions = 1;
+}
+
+// MsgExecuteContractPrivate spends shielded notes through one bundle to call a
+// CosmWasm contract anonymously. It has NO signer (x/tx CustomGetSigner returns
+// empty), travels unsigned, and pays fee in uerth out of its bundle.
+//
+// Any balance released beyond fee (including shielded-only denoms such as
+// uanml) moves from the shielded pool into the wasm_vault module account and is
+// credited to `contract`'s vault balance — never touching a transparent user
+// account. If execution fails during FinalizeBlock, contract writes roll back,
+// fee stays paid, and every released coin is atomically minted back to
+// refund_pc as a fresh shielded note.
+//
+// sighash = zk/orchard.Sighash("/earth.shielded.v1.MsgExecuteContractPrivate",
+// chain_id, tx fields, [bundle], Bytes(contract raw bytes), Bytes(msg),
+// U64(wasm_gas_limit), U64(fee), Bytes(refund_pc), Bytes(refund_ciphertext)).
+message MsgExecuteContractPrivate {
+  Bundle bundle = 1 [(gogoproto.nullable) = false];
+  // contract is the target CosmWasm contract address (canonical bech32).
+  string contract = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // msg is the JSON execute payload delivered to the contract.
+  bytes msg = 3;
+  // wasm_gas_limit bounds the contract's execution gas (MinPrivateWasmGas..MaxPrivateWasmGas).
+  uint64 wasm_gas_limit = 4;
+  // fee is the uerth the bundle pays to fee_collector; must equal the tx fee.
+  uint64 fee = 5;
+  // refund_pc (32-byte BN254 field element) and refund_ciphertext (177-byte
+  // amount-blind v2 ciphertext) receive an automatic shielded refund if
+  // execution reverts in FinalizeBlock. Required when the bundle releases any
+  // balance beyond fee; must be empty otherwise.
+  bytes refund_pc = 6;
+  bytes refund_ciphertext = 7;
+}
+
+// MsgExecuteContractPrivateResponse returns the contract result and note
+// positions. When refunded is true, contract writes were rolled back and
+// refund_positions lists the shielded refund notes minted to refund_pc.
+message MsgExecuteContractPrivateResponse {
+  bytes data = 1;
+  repeated uint64 positions = 2;
+  bool refunded = 3;
+  repeated uint64 refund_positions = 4;
 }

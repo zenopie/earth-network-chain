@@ -141,7 +141,16 @@ var (
 		//
 		// It never mints. A contract address is an ordinary account, not a
 		// module account, so nothing a contract merely holds is here.
-		{Account: wasmtypes.ModuleName, Permissions: []string{authtypes.Burner}}}
+		{Account: wasmtypes.ModuleName, Permissions: []string{authtypes.Burner}},
+		// wasm_vault escrows shielded-capable assets (including shielded-only
+		// uanml) on behalf of CosmWasm contracts. Blocked from arbitrary sends
+		// and guarded by x/shielded's SendRestriction so its bank balance
+		// always equals the exact sum of x/shielded VaultBalances.
+		{Account: shieldedmoduletypes.WasmVaultModuleName, Permissions: []string{authtypes.Burner}},
+		// wasm_private_caller is the deterministic, unspendable anonymous
+		// sender passed as info.sender during MsgExecuteContractPrivate.
+		{Account: shieldedmoduletypes.WasmPrivateCallerModuleName},
+	}
 
 	// Blocked account addresses — MsgSend and MsgMultiSend refuse them as a
 	// recipient. Setting this list at all overrides the SDK default, which is to
@@ -180,6 +189,8 @@ var (
 		// goes through SendCoinsFromAccountToModule, which does not consult this
 		// list.
 		wasmtypes.ModuleName,
+		shieldedmoduletypes.WasmVaultModuleName,
+		shieldedmoduletypes.WasmPrivateCallerModuleName,
 		// Blocked too (audit 7, D7-L1): x/gov's InitGenesis panics unless the
 		// gov account holds exactly the deposits, so 1uerth sent to it made
 		// every later export impossible to import. Deposits go in through
@@ -314,6 +325,8 @@ var (
 						// module, so every module it could reach has to have
 						// initialised first.
 						wasmtypes.ModuleName,
+		shieldedmoduletypes.WasmVaultModuleName,
+		shieldedmoduletypes.WasmPrivateCallerModuleName,
 						// this line is used by starport scaffolding # stargate/app/initGenesis
 					},
 				}),
@@ -439,9 +452,15 @@ var (
 				Config: appconfig.WrapAny(&shieldedmoduletypes.Module{
 					// ANML exists only as notes. In the open it may sit only in
 					// the pool, in x/personhood (which mints it and burns what the
-					// buyback returns) and in x/dex (the ANML/ERTH pool's reserve).
-					ShieldedOnlyDenoms:     []string{shieldedmoduletypes.AnmlDenom},
-					ShieldedOnlyRecipients: []string{personhoodmoduletypes.ModuleName, dexmoduletypes.ModuleName},
+					// buyback returns), in x/dex (the ANML/ERTH pool's reserve),
+					// and in wasm_vault (strictly escrowed for CosmWasm contracts,
+					// never unshielded to ordinary human accounts).
+					ShieldedOnlyDenoms: []string{shieldedmoduletypes.AnmlDenom},
+					ShieldedOnlyRecipients: []string{
+						personhoodmoduletypes.ModuleName,
+						dexmoduletypes.ModuleName,
+						shieldedmoduletypes.WasmVaultModuleName,
+					},
 				}),
 			},
 			{

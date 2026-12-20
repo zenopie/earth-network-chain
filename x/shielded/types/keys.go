@@ -10,6 +10,24 @@ const (
 	// ModuleName defines the module name. The pool is this module's account.
 	ModuleName = "shielded"
 
+	// WasmVaultModuleName is the module account escrowing shielded-capable
+	// balances (including shielded-only denoms like uanml) on behalf of CosmWasm
+	// contracts. Its bank balance equals the sum of VaultBalances per denom.
+	WasmVaultModuleName = "wasm_vault"
+
+	// WasmPrivateCallerModuleName derives the canonical, unspendable sender
+	// address passed as info.sender during MsgExecuteContractPrivate calls.
+	WasmPrivateCallerModuleName = "wasm_private_caller"
+
+	// TypeMsgExecuteContractPrivate is the protobuf type URL for private contract calls.
+	TypeMsgExecuteContractPrivate = "/earth.shielded.v1.MsgExecuteContractPrivate"
+
+	// Private CosmWasm execution bounds.
+	MinPrivateWasmGas      uint64 = 10_000
+	MaxPrivateWasmGas      uint64 = 10_000_000
+	BasePrivateWasmGas     uint64 = 100_000
+	MaxPrivateWasmMsgBytes        = 64 * 1024
+
 	// StoreKey defines the primary module store key.
 	StoreKey = ModuleName
 
@@ -107,4 +125,7 @@ var (
 	// PrivateActionCountKey counts the actions the private txs of the current
 	// block carried. Removed at EndBlock.
 	PrivateActionCountKey = collections.NewPrefix(11)
+
+	// VaultBalancesKey maps (contractAddr, denom) -> escrowed amount in wasm_vault.
+	VaultBalancesKey = collections.NewPrefix(12)
 )

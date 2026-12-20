@@ -7,6 +7,7 @@ import (
 	"cosmossdk.io/collections"
 	"cosmossdk.io/core/address"
 	corestore "cosmossdk.io/core/store"
+	"cosmossdk.io/math"
 	"github.com/cosmos/cosmos-sdk/codec"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
@@ -35,7 +36,8 @@ type Keeper struct {
 	// consulted in a block). See ultrahonk.VerifiedCache.
 	checkTxProofs *ultrahonk.VerifiedCache
 
-	poolAddr sdk.AccAddress
+	poolAddr      sdk.AccAddress
+	wasmVaultAddr sdk.AccAddress
 	// shieldedOnly are the denoms that may only move to shieldedOnlyTo.
 	shieldedOnly   map[string]bool
 	shieldedOnlyTo map[string]bool // module account address (string bytes)
@@ -72,6 +74,9 @@ type Keeper struct {
 
 	PrivateActionCount collections.Item[uint64]
 
+	// VaultBalances maps (contractAddr, denom) -> escrowed balance in wasm_vault.
+	VaultBalances collections.Map[collections.Pair[string, string], math.Int]
+
 	// actions are the private actions other modules attach to their private
 	// msgs, by msg type URL. A map, so the copies of Keeper that module wiring
 	// hands around share one registry. See types.PrivateActionHandler.
@@ -104,6 +109,7 @@ func NewKeeper(
 		proofVerifier:         ultrahonk.Verify,
 		checkTxProofs:         ultrahonk.NewVerifiedCache(types.CheckTxProofCacheSize),
 		poolAddr:              authtypes.NewModuleAddress(types.ModuleName),
+		wasmVaultAddr:         authtypes.NewModuleAddress(types.WasmVaultModuleName),
 		shieldedOnly:          map[string]bool{},
 		shieldedOnlyTo:        map[string]bool{},
 		shieldedOnlyPrefixes:  map[string]map[string]bool{},
@@ -131,6 +137,9 @@ func NewKeeper(
 		DirtyDenoms: collections.NewKeySet(sb, types.DirtyDenomsKey, "dirty_denoms", collections.StringKey),
 
 		PrivateActionCount: collections.NewItem(sb, types.PrivateActionCountKey, "private_action_count", collections.Uint64Value),
+
+		VaultBalances: collections.NewMap(sb, types.VaultBalancesKey, "vault_balances",
+			collections.PairKeyCodec(collections.StringKey, collections.StringKey), sdk.IntValue),
 	}
 	for _, d := range shieldedOnlyDenoms {
 		k.shieldedOnly[d] = true

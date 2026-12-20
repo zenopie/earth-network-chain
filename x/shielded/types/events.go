@@ -14,8 +14,14 @@ const (
 	EventTypeMint      = "shielded_mint"
 	EventTypeUnshield  = "shielded_unshield"
 	EventTypeSpend     = "shielded_spend_to_module"
-	EventTypeFee       = "shielded_fee"
-	EventTypeAsset     = "shielded_asset"
+	EventTypeFee           = "shielded_fee"
+	EventTypeAsset         = "shielded_asset"
+	EventTypeVaultDeposit  = "shielded_vault_deposit"
+	EventTypeVaultMint     = "shielded_vault_mint"
+	EventTypeVaultTransfer = "shielded_vault_transfer"
+	EventTypeVaultBurn     = "shielded_vault_burn"
+	EventTypeVaultSwap     = "shielded_vault_swap"
+	EventTypeVaultRefund   = "shielded_vault_refund"
 
 	AttributeKeyPosition   = "position"
 	AttributeKeyCommitment = "commitment" // hex
@@ -33,7 +39,11 @@ const (
 	// An open note's opening (MintOpenNote): the chain chose it, and its
 	// recipient and amount are public, so it is emitted for the owner to find
 	// the note by owner_pk rather than by decrypting.
-	AttributeKeyOwnerPK = "owner_pk" // hex
-	AttributeKeyRho     = "rho"      // hex
-	AttributeKeyRcm     = "rcm"      // hex
+	AttributeKeyOwnerPK    = "owner_pk" // hex
+	AttributeKeyRho        = "rho"      // hex
+	AttributeKeyRcm        = "rcm"      // hex
+	AttributeKeyContract   = "contract"
+	AttributeKeyToContract = "to_contract"
+	AttributeKeyBurned     = "burned"
+	AttributeKeyError      = "error"
 )

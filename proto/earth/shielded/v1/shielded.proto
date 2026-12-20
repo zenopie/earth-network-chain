@@ -93,3 +93,17 @@ message RootRecord {
   // after it stopped being the latest, however long it was the latest.
   int64 superseded_at = 5;
 }
+
+// ContractVaultBalance records one CosmWasm contract's escrowed balance of one
+// denom inside the wasm_vault module account. Across all contracts, the sum
+// per denom equals wasm_vault's bank balance of that denom, always.
+message ContractVaultBalance {
+  string contract = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string denom = 2;
+  string amount = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false,
+    (amino.dont_omitempty) = true
+  ];
+}

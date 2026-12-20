@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"cosmossdk.io/collections"
+	"cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/earth-network/earth/x/shielded/types"
@@ -23,9 +24,10 @@ func (k Keeper) InitGenesis(ctx context.Context, gs types.GenesisState) error {
 	if err := k.Params.Set(ctx, gs.Params); err != nil {
 		return err
 	}
-	// Ensure the pool account exists, with its permissions, before anything
-	// reads or pays it.
+	// Ensure the pool and wasm_vault module accounts exist, with their
+	// permissions, before anything reads or pays them.
 	k.authKeeper.GetModuleAccount(ctx, types.ModuleName)
+	k.authKeeper.GetModuleAccount(ctx, types.WasmVaultModuleName)
 
 	for _, a := range gs.Assets {
 		id, err := k.RegisterAsset(ctx, a.Denom)
@@ -119,6 +121,14 @@ func (k Keeper) InitGenesis(ctx context.Context, gs types.GenesisState) error {
 			return err
 		}
 	}
+	for _, vb := range gs.VaultBalances {
+		if !vb.Amount.IsPositive() {
+			return fmt.Errorf("vault balance (%s, %s) must be positive", vb.Contract, vb.Denom)
+		}
+		if err := k.VaultBalances.Set(ctx, collections.Join(vb.Contract, vb.Denom), vb.Amount); err != nil {
+			return err
+		}
+	}
 	return k.AssertInvariants(ctx)
 }
 
@@ -181,6 +191,16 @@ func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) 
 
 	if err := k.Turnstiles.Walk(ctx, nil, func(_ string, ts types.Turnstile) (bool, error) {
 		gs.Turnstiles = append(gs.Turnstiles, ts)
+		return false, nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := k.VaultBalances.Walk(ctx, nil, func(key collections.Pair[string, string], val math.Int) (bool, error) {
+		gs.VaultBalances = append(gs.VaultBalances, types.ContractVaultBalance{
+			Contract: key.K1(),
+			Denom:    key.K2(),
+			Amount:   val,
+		})
 		return false, nil
 	}); err != nil {
 		return nil, err

@@ -339,7 +339,11 @@ func (k Keeper) ReleaseToModule(ctx context.Context, msg types.PrivateMsg, denom
 	if err != nil {
 		return sdk.Coin{}, err
 	}
-	if err := k.bankKeeper.SendCoinsFromModuleToModule(types.WithModuleRelease(ctx, targetModule), types.ModuleName, targetModule, sdk.NewCoins(coin)); err != nil {
+	relCtx := types.WithModuleRelease(ctx, targetModule)
+	if targetModule == types.WasmVaultModuleName {
+		relCtx = vaultDepositCtx(relCtx)
+	}
+	if err := k.bankKeeper.SendCoinsFromModuleToModule(relCtx, types.ModuleName, targetModule, sdk.NewCoins(coin)); err != nil {
 		return sdk.Coin{}, err
 	}
 	if err := k.countOut(ctx, coin.Denom, coin.Amount); err != nil {

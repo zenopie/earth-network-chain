@@ -71,6 +71,7 @@ var Upgrades = []Upgrade{
 	{Name: UpgradeV1_5_0, CreateHandler: defaultUpgradeHandler},
 	{Name: UpgradeV1_6_0, CreateHandler: v1_6_0Handler},
 	{Name: UpgradeV1_7_0, CreateHandler: defaultUpgradeHandler},
+	{Name: UpgradeV1_8_0, CreateHandler: v1_8_0Handler},
 }
 
 // setupUpgrades registers the upgrade handlers and, if the node is restarting

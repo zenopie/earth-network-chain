@@ -26,4 +26,7 @@ message GenesisState {
   repeated RootRecord roots = 5 [(gogoproto.nullable) = false];
   // turnstiles per denom. Each must match the module's bank balance.
   repeated Turnstile turnstiles = 6 [(gogoproto.nullable) = false];
+  // vault_balances holds every CosmWasm contract's escrowed balance inside
+  // wasm_vault. Per-denom sums must match wasm_vault's bank balance.
+  repeated ContractVaultBalance vault_balances = 7 [(gogoproto.nullable) = false];
 }

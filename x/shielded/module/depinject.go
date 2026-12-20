@@ -21,9 +21,9 @@ func (AppModule) IsOnePerModuleType() {}
 func init() {
 	appconfig.Register(
 		&types.Module{},
-		// ProvideSendGetSigners takes no inputs: the interface registry
-		// consumes it before any keeper exists.
-		appconfig.Provide(ProvideModule, types.ProvideSendGetSigners),
+		// ProvideSendGetSigners and ProvideExecuteContractPrivateGetSigners take
+		// no inputs: the interface registry consumes them before any keeper exists.
+		appconfig.Provide(ProvideModule, types.ProvideSendGetSigners, types.ProvideExecuteContractPrivateGetSigners),
 	)
 }
 

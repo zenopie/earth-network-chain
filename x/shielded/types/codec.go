@@ -15,6 +15,7 @@ func RegisterInterfaces(registrar codectypes.InterfaceRegistry) {
 		&MsgRegisterAsset{},
 		&MsgShield{},
 		&MsgSend{},
+		&MsgExecuteContractPrivate{},
 	)
 	msgservice.RegisterMsgServiceDesc(registrar, &_Msg_serviceDesc)
 }
@@ -36,4 +37,10 @@ func NoSigners(name protoreflect.FullName) signing.CustomGetSigner {
 // built before any keeper: taking it from ProvideModule would be a cycle.
 func ProvideSendGetSigners() signing.CustomGetSigner {
 	return NoSigners("earth.shielded.v1.MsgSend")
+}
+
+// ProvideExecuteContractPrivateGetSigners declares MsgExecuteContractPrivate's
+// signers to be empty.
+func ProvideExecuteContractPrivateGetSigners() signing.CustomGetSigner {
+	return NoSigners("earth.shielded.v1.MsgExecuteContractPrivate")
 }

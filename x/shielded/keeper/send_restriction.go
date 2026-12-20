@@ -35,6 +35,9 @@ func (k Keeper) checkSend(ctx context.Context, from, to sdk.AccAddress, amt sdk.
 	if to.Equals(k.poolAddr) && !isPoolDeposit(ctx) {
 		return types.ErrSendRestricted.Wrap("the shielded pool accepts coins only through MsgShield or MintNote")
 	}
+	if to.Equals(k.wasmVaultAddr) && !isVaultDeposit(ctx) {
+		return types.ErrSendRestricted.Wrap("wasm_vault accepts coins only through shielded contract execution")
+	}
 	for _, c := range amt {
 		if allowed, ok := k.shieldedOnlyPrefix(c.Denom); ok && !allowed[string(to)] {
 			return types.ErrSendRestricted.Wrapf("%s exists only in the shielded pool", c.Denom)

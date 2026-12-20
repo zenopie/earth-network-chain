@@ -1,6 +1,7 @@
 package types
 
 import (
+	"encoding/json"
 	"math/bits"
 	"sort"
 
@@ -157,10 +158,12 @@ func TotalFee(msg PrivateMsg) math.Int {
 var (
 	_ PrivateMsg  = (*MsgSend)(nil)
 	_ UnshieldMsg = (*MsgSend)(nil)
+	_ PrivateMsg  = (*MsgExecuteContractPrivate)(nil)
 
 	_ sdk.HasValidateBasic = (*MsgSend)(nil)
 	_ sdk.HasValidateBasic = (*MsgShield)(nil)
 	_ sdk.HasValidateBasic = (*MsgRegisterAsset)(nil)
+	_ sdk.HasValidateBasic = (*MsgExecuteContractPrivate)(nil)
 )
 
 // PrivateBundles implements PrivateMsg.
@@ -260,3 +263,81 @@ func ValidateFeeOnly(msg PrivateMsg) error {
 
 // FeeBundleFee is the fee a fee bundle pays: its uerth balance.
 func FeeBundleFee(b *Bundle) uint64 { return b.Balance(FeeDenom) }
+
+// PrivateBundles implements PrivateMsg.
+func (m *MsgExecuteContractPrivate) PrivateBundles() []*Bundle { return []*Bundle{&m.Bundle} }
+
+// PrivateFee implements PrivateMsg.
+func (m *MsgExecuteContractPrivate) PrivateFee() uint64 { return m.Fee }
+
+// ContractAddress parses and validates m.Contract as canonical bech32.
+func (m *MsgExecuteContractPrivate) ContractAddress(ac address.Codec) ([]byte, error) {
+	if m.Contract == "" {
+		return nil, errorsmod.Wrap(ErrInvalidVaultAction, "contract address is required")
+	}
+	bz, err := ac.StringToBytes(m.Contract)
+	if err != nil {
+		return nil, errorsmod.Wrapf(ErrInvalidVaultAction, "contract: %v", err)
+	}
+	if s, err := ac.BytesToString(bz); err != nil || s != m.Contract {
+		return nil, errorsmod.Wrapf(ErrInvalidVaultAction, "contract %q is not the canonical encoding of its address", m.Contract)
+	}
+	return bz, nil
+}
+
+// SighashFields implements PrivateMsg: binds contract bytes, execute msg bytes,
+// wasm_gas_limit, fee, refund_pc, and refund_ciphertext so no relayer can alter
+// any execution or refund parameter.
+func (m *MsgExecuteContractPrivate) SighashFields(ac address.Codec) ([]fr.Element, error) {
+	contractBz, err := m.ContractAddress(ac)
+	if err != nil {
+		return nil, err
+	}
+	return []fr.Element{
+		privacy.Bytes(contractBz),
+		privacy.Bytes(m.Msg),
+		privacy.U64(m.WasmGasLimit),
+		privacy.U64(m.Fee),
+		privacy.Bytes(m.RefundPc),
+		privacy.Bytes(m.RefundCiphertext),
+	}, nil
+}
+
+// ValidateBasic validates shape, bounds, JSON payload, and refund fields for
+// MsgExecuteContractPrivate before any state is read.
+func (m *MsgExecuteContractPrivate) ValidateBasic() error {
+	if err := ValidateBundles(m); err != nil {
+		return err
+	}
+	if m.Fee == 0 {
+		return errorsmod.Wrap(ErrReleaseMap, "a private contract call pays a positive fee")
+	}
+	if m.Contract == "" {
+		return errorsmod.Wrap(ErrInvalidVaultAction, "contract address is required")
+	}
+	if len(m.Msg) == 0 || len(m.Msg) > MaxPrivateWasmMsgBytes {
+		return errorsmod.Wrapf(ErrInvalidVaultAction, "msg must be 1..%d bytes", MaxPrivateWasmMsgBytes)
+	}
+	if !json.Valid(m.Msg) {
+		return errorsmod.Wrap(ErrInvalidVaultAction, "msg must be valid JSON")
+	}
+	if m.WasmGasLimit < MinPrivateWasmGas || m.WasmGasLimit > MaxPrivateWasmGas {
+		return errorsmod.Wrapf(ErrInvalidVaultAction, "wasm_gas_limit %d must be in %d..%d",
+			m.WasmGasLimit, MinPrivateWasmGas, MaxPrivateWasmGas)
+	}
+	rem, err := Remainders(m)
+	if err != nil {
+		return err
+	}
+	if len(rem) > 0 {
+		if _, err := privacy.FieldFromBytes(m.RefundPc); err != nil {
+			return errorsmod.Wrapf(ErrInvalidNote, "refund_pc: %v", err)
+		}
+		if err := CheckBlindCiphertext("refund_ciphertext", m.RefundCiphertext); err != nil {
+			return errorsmod.Wrap(ErrInvalidNote, err.Error())
+		}
+	} else if len(m.RefundPc) != 0 || len(m.RefundCiphertext) != 0 {
+		return errorsmod.Wrap(ErrInvalidVaultAction, "refund_pc and refund_ciphertext must be empty when no funds are released")
+	}
+	return nil
+}

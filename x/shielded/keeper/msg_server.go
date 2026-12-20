@@ -91,3 +91,21 @@ func (k msgServer) Send(ctx context.Context, msg *types.MsgSend) (*types.MsgSend
 	}
 	return &types.MsgSendResponse{Positions: out}, nil
 }
+
+// ExecuteContractPrivate returns the result produced by the private ante's
+// atomic execution of MsgExecuteContractPrivate. Refused unless the private
+// ante verified and executed this exact msg in this tx.
+func (k msgServer) ExecuteContractPrivate(ctx context.Context, msg *types.MsgExecuteContractPrivate) (*types.MsgExecuteContractPrivateResponse, error) {
+	res, executed, err := AuthorizedResult(ctx, msg)
+	if err != nil {
+		return nil, err
+	}
+	if !executed {
+		return nil, types.ErrUnauthorized.Wrap("private contract action was not executed by ante")
+	}
+	out, ok := res.(*types.MsgExecuteContractPrivateResponse)
+	if !ok {
+		return nil, types.ErrUnauthorized.Wrap("unexpected private contract action result")
+	}
+	return out, nil
+}
