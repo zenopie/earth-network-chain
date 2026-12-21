@@ -28,6 +28,7 @@ func forgedSend(t *testing.T, f *fixture, n int, anchor, proof []byte) *types.Ms
 	erthG := orchard.ValueBase(privacy.AssetID(types.FeeDenom))
 	var bsk gfr.Element
 	b := types.Bundle{Balances: []types.ValueBalance{{Denom: types.FeeDenom, Amount: fee}}}
+	rsks := make([]gfr.Element, n)
 	for i := 0; i < n; i++ {
 		var r gfr.Element
 		_, _ = r.SetRandom()
@@ -39,8 +40,11 @@ func forgedSend(t *testing.T, f *fixture, n int, anchor, proof []byte) *types.Ms
 		var nf, cm fr.Element
 		_, _ = nf.SetRandom()
 		_, _ = cm.SetRandom()
+		rsks[i] = orchard.ScalarU64(uint64(i + 1))
+		rk := orchard.SpendAuthKey(rsks[i])
 		b.Actions = append(b.Actions, types.Action{Anchor: anchor, Nullifier: privacy.FieldBytes(nf),
-			Commitment: privacy.FieldBytes(cm), Cv: orchard.PointBytes(cv), Proof: proof, Ciphertext: shieldedtest.NoteCT("junk")})
+			Commitment: privacy.FieldBytes(cm), Cv: orchard.PointBytes(cv), Rk: orchard.PointBytes(rk),
+			Proof: proof, Ciphertext: shieldedtest.NoteCT("junk"), OutCiphertext: make([]byte, privacy.OutCiphertextBytes)})
 	}
 	b.BindingSig = make([]byte, orchard.BindingSigSize)
 	m := &types.MsgSend{Bundle: b, Fee: fee}
@@ -48,6 +52,10 @@ func forgedSend(t *testing.T, f *fixture, n int, anchor, proof []byte) *types.Ms
 	require.NoError(t, err)
 	m.Bundle.BindingSig, err = orchard.SignBinding(bsk, sh, rand.Reader)
 	require.NoError(t, err)
+	for i := range m.Bundle.Actions {
+		m.Bundle.Actions[i].SpendAuthSig, err = orchard.SignSpendAuth(rsks[i], sh, rand.Reader)
+		require.NoError(t, err)
+	}
 	return m
 }
 

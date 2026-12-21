@@ -329,6 +329,7 @@ func (e *phEnv) unverified(f *shieldedtest.Plan) shieldedtypes.Bundle {
 	b := e.bundle(f)
 	for i := range b.Actions {
 		b.Actions[i].Proof = make([]byte, shieldedtypes.ProofBytes) // never verified
+		b.Actions[i].SpendAuthSig = make([]byte, orchard.SpendAuthSigSize)
 	}
 	b.BindingSig = make([]byte, orchard.BindingSigSize)
 	return b
@@ -337,12 +338,14 @@ func (e *phEnv) unverified(f *shieldedtest.Plan) shieldedtypes.Bundle {
 // stubFeeBundle is a well-formed, unproven two-action fee bundle paying fee.
 func stubFeeBundle(fee uint64) shieldedtypes.Bundle {
 	cv := orchard.PointBytes(orchard.ValueCommit(privacy.AssetID("uerth"), fee, privacy.AssetID("uerth"), 0, privacy.U64(7)))
+	rk := orchard.PointBytes(orchard.GSpend)
 	b := shieldedtypes.Bundle{Balances: []shieldedtypes.ValueBalance{{Denom: "uerth", Amount: fee}},
 		BindingSig: make([]byte, orchard.BindingSigSize)}
 	for i := range uint64(2) {
 		b.Actions = append(b.Actions, shieldedtypes.Action{Anchor: make([]byte, 32),
-			Nullifier: privacy.FieldBytes(privacy.U64(i + 1)), Commitment: make([]byte, 32), Cv: cv, Proof: make([]byte, shieldedtypes.ProofBytes),
-			Ciphertext: shieldedtest.NoteCT(fmt.Sprintf("unverified/%d", i))})
+			Nullifier: privacy.FieldBytes(privacy.U64(i + 1)), Commitment: make([]byte, 32), Cv: cv, Rk: rk,
+			SpendAuthSig: make([]byte, orchard.SpendAuthSigSize), Proof: make([]byte, shieldedtypes.ProofBytes),
+			Ciphertext: shieldedtest.NoteCT(fmt.Sprintf("unverified/%d", i)), OutCiphertext: make([]byte, privacy.OutCiphertextBytes)})
 	}
 	return b
 }
@@ -626,7 +629,7 @@ func requireReferral(t *testing.T, r *abci.ExecTxResult, regEv map[string]string
 	}
 	require.NotNil(t, mint, "the referral note's mint event")
 	require.Equal(t, "", mint["ciphertext"])
-	require.Equal(t, fmt.Sprintf("%x", privacy.FieldBytes(privacy.OwnerPK(personhoodtest.WalletNK(reg.Referrer)))), mint["owner_pk"])
+	require.Equal(t, fmt.Sprintf("%x", privacy.FieldBytes(shieldedtest.TestOwnerPK(personhoodtest.WalletNK(reg.Referrer)))), mint["owner_pk"])
 	require.Equal(t, fmt.Sprintf("%x", privacy.FieldBytes(note.Rho)), mint["rho"])
 	require.Equal(t, fmt.Sprintf("%x", privacy.FieldBytes(note.Rcm)), mint["rcm"])
 	require.True(t, hasCommitment(r, privacy.CM(privacy.AssetID("uerth"), note.Value, note.PC())), "the referral note to the handle's owner")

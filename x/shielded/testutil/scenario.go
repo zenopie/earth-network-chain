@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	gfr "github.com/consensys/gnark-crypto/ecc/grumpkin/fr"
 
 	"github.com/earth-network/earth/x/shielded/types"
 	"github.com/earth-network/earth/zk/merkle"
@@ -36,13 +37,50 @@ func Det(label string, i uint64) fr.Element {
 	return privacy.H(privacy.AssetID("shielded-fixture/"+label), privacy.U64(i))
 }
 
-// Wallet is a spending key and a note-encryption key.
-type Wallet struct {
-	NK fr.Element
-	EK [32]byte // X25519 secret
+// DetASK derives a deterministic non-zero Grumpkin spend-auth secret from nk
+// for test wallets that don't set an explicit ASK.
+func DetASK(nk fr.Element) gfr.Element {
+	e := privacy.H(privacy.AssetID("shielded-fixture/ask"), nk)
+	if e.IsZero() {
+		e.SetOne()
+	}
+	return orchard.ScalarFromField(e)
 }
 
-func (w Wallet) OwnerPK() fr.Element { return privacy.OwnerPK(w.NK) }
+// TestOwnerPK returns OwnerPK(ak_x, ak_y, nk) for a test wallet whose ASK is
+// DetASK(nk).
+func TestOwnerPK(nk fr.Element) fr.Element {
+	x, y := orchard.XY(orchard.SpendAuthKey(DetASK(nk)))
+	return privacy.OwnerPK(x, y, nk)
+}
+
+// Wallet is a spending key, nullifier key, note-encryption key and outgoing
+// viewing key.
+type Wallet struct {
+	ASK gfr.Element
+	NK  fr.Element
+	EK  [32]byte // X25519 secret
+	OVK [32]byte
+}
+
+func (w Wallet) ask() gfr.Element {
+	if !w.ASK.IsZero() {
+		return w.ASK
+	}
+	return DetASK(w.NK)
+}
+
+func (w Wallet) AK() orchard.Point { return orchard.SpendAuthKey(w.ask()) }
+
+func (w Wallet) OwnerPK() fr.Element {
+	x, y := orchard.XY(w.AK())
+	return privacy.OwnerPK(x, y, w.NK)
+}
+
+func (w Wallet) FVK() privacy.FullViewingKey {
+	x, y := orchard.XY(w.AK())
+	return privacy.FullViewingKey{AkX: x, AkY: y, NK: w.NK, EK: w.EK, OVK: w.OVK}
+}
 
 // Address is the wallet's shielded address.
 func (w Wallet) Address() privacy.ShieldedAddress {
@@ -100,10 +138,10 @@ type Scenario struct {
 }
 
 var (
-	Alice = Wallet{NK: Det("nk", 1), EK: detKey("ek", 1)}
-	Bob   = Wallet{NK: Det("nk", 2), EK: detKey("ek", 2)}
+	Alice = Wallet{ASK: DetASK(Det("nk", 1)), NK: Det("nk", 1), EK: detKey("ek", 1), OVK: detKey("ovk", 1)}
+	Bob   = Wallet{ASK: DetASK(Det("nk", 2)), NK: Det("nk", 2), EK: detKey("ek", 2), OVK: detKey("ovk", 2)}
 	// Nobody receives the dummy outputs.
-	Nobody = Wallet{NK: Det("nk", 3), EK: detKey("ek", 3)}
+	Nobody = Wallet{ASK: DetASK(Det("nk", 3)), NK: Det("nk", 3), EK: detKey("ek", 3), OVK: detKey("ovk", 3)}
 
 	// Receiver is where the unshield pays (20 raw address bytes).
 	Receiver = []byte("shielded-fixture-rcv")
@@ -225,6 +263,9 @@ func (sd Send) spendOf(j int) (Note, uint32) {
 // Rcv is action j's value-commitment randomness.
 func (sd Send) Rcv(j int) fr.Element { return Det(sd.Name+"/rcv", uint64(j)) }
 
+// Alpha is action j's spend-authorization re-randomizer.
+func (sd Send) Alpha(j int) fr.Element { return Det(sd.Name+"/alpha", uint64(j)) }
+
 // Balances is the bundle's value balance: per denom, spends less outputs,
 // every one positive (one per denom, in denom order).
 func (sd Send) Balances() []types.ValueBalance {
@@ -275,12 +316,22 @@ func (s Scenario) Bundle(i int) (*types.Bundle, error) {
 	for j, a := range sd.Actions {
 		sp, pos := sd.spendOf(j)
 		cv := orchard.ValueCommit(privacy.AssetID(sp.Denom), sp.Value, privacy.AssetID(a.Out.Denom), a.Out.Value, sd.Rcv(j))
+		cvBytes := orchard.PointBytes(cv)
+		rk := orchard.RandomizeAK(sd.Owner.AK(), sd.Alpha(j))
+		noteCt := ct(a.Out, sd.Name, j)
+		esk := detKey("esk/"+sd.Name, uint64(j))
+		outCt, err := privacy.EncryptOutCiphertext(sd.Owner.OVK, a.Out.Owner.Address().EKPub, esk, a.Out.CM(), cvBytes, noteCt[:32])
+		if err != nil {
+			return nil, err
+		}
 		b.Actions = append(b.Actions, types.Action{
-			Anchor:     privacy.FieldBytes(root),
-			Nullifier:  privacy.FieldBytes(privacy.NF(sd.Owner.NK, sp.Rho, pos)),
-			Commitment: privacy.FieldBytes(a.Out.CM()),
-			Cv:         orchard.PointBytes(cv),
-			Ciphertext: ct(a.Out, sd.Name, j),
+			Anchor:        privacy.FieldBytes(root),
+			Nullifier:     privacy.FieldBytes(privacy.NF(sd.Owner.NK, sp.Rho, pos)),
+			Commitment:    privacy.FieldBytes(a.Out.CM()),
+			Cv:            cvBytes,
+			Rk:            orchard.PointBytes(rk),
+			Ciphertext:    noteCt,
+			OutCiphertext: outCt,
 		})
 	}
 	return b, nil
@@ -322,7 +373,9 @@ func (s Scenario) ActionWitness(i, j int, b *types.Bundle, sighash fr.Element) (
 		return "", nil, err
 	}
 	out := sd.Actions[j].Out
+	akx, aky := orchard.XY(sd.Owner.AK())
 	return ActionToml(ActionInputs{
+		AkX: akx, AkY: aky, Alpha: sd.Alpha(j),
 		NK: sd.Owner.NK, SAsset: privacy.AssetID(sp.Denom), SValue: sp.Value, SRho: sp.Rho, SRcm: sp.Rcm,
 		SPos: pos, SPath: path[:], OAsset: privacy.AssetID(out.Denom), OValue: out.Value, OPC: out.PC(),
 		Rcv: sd.Rcv(j),
@@ -331,18 +384,19 @@ func (s Scenario) ActionWitness(i, j int, b *types.Bundle, sighash fr.Element) (
 
 // ActionInputs is an action circuit witness's private part.
 type ActionInputs struct {
-	NK, SAsset fr.Element
-	SValue     uint64
-	SRho, SRcm fr.Element
-	SPos       uint32
-	SPath      []fr.Element
-	OAsset     fr.Element
-	OValue     uint64
-	OPC, Rcv   fr.Element
+	AkX, AkY, Alpha fr.Element
+	NK, SAsset      fr.Element
+	SValue          uint64
+	SRho, SRcm      fr.Element
+	SPos            uint32
+	SPath           []fr.Element
+	OAsset          fr.Element
+	OValue          uint64
+	OPC, Rcv        fr.Element
 }
 
 // ActionToml is the action circuit's Prover.toml for in and the public
-// inputs pub (anchor, nf, cm_out, cv_x, cv_y, sighash).
+// inputs pub (anchor, nf, cm_out, cv_x, cv_y, rk_x, rk_y, sighash).
 func ActionToml(in ActionInputs, pub [][]byte) string {
 	q := func(b []byte) string { return fmt.Sprintf("\"0x%x\"", b) }
 	qe := func(e fr.Element) string { return q(privacy.FieldBytes(e)) }
@@ -355,10 +409,11 @@ func ActionToml(in ActionInputs, pub [][]byte) string {
 		path[k] = qe(e)
 	}
 	var b strings.Builder
+	fmt.Fprintf(&b, "ak_x = %s\nak_y = %s\nalpha = %s\n", qe(in.AkX), qe(in.AkY), qe(in.Alpha))
 	fmt.Fprintf(&b, "nk = %s\ns_asset = %s\ns_value = \"%d\"\ns_rho = %s\ns_rcm = %s\ns_pos = \"%d\"\ns_path = [%s]\n",
 		qe(in.NK), qe(in.SAsset), in.SValue, qe(in.SRho), qe(in.SRcm), in.SPos, strings.Join(path, ", "))
 	fmt.Fprintf(&b, "o_asset = %s\no_value = \"%d\"\no_pc = %s\nrcv = %s\n", qe(in.OAsset), in.OValue, qe(in.OPC), qe(in.Rcv))
-	names := []string{"anchor", "nf", "cm_out", "cv_x", "cv_y", "sighash"}
+	names := []string{"anchor", "nf", "cm_out", "cv_x", "cv_y", "rk_x", "rk_y", "sighash"}
 	for k, n := range names {
 		fmt.Fprintf(&b, "%s = %s\n", n, q(pub[k]))
 	}
@@ -404,6 +459,10 @@ func (s Scenario) Msg(i int, receiver string, tx types.TxFields, prove func(toml
 			return nil, err
 		}
 		b.Actions[j].Proof = prove(toml, pub)
+		rsk := orchard.RandomizeASK(s.Sends[i].Owner.ask(), s.Sends[i].Alpha(j))
+		if b.Actions[j].SpendAuthSig, err = orchard.SignSpendAuth(rsk, sighash, bytes.NewReader(make([]byte, 32))); err != nil {
+			return nil, err
+		}
 	}
 	if b.BindingSig, err = s.Sign(i, sighash); err != nil {
 		return nil, err

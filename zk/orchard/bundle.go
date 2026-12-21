@@ -26,12 +26,15 @@ type Action struct {
 	// A dummy spend's path is not checked, so the circuit leaves it free; the
 	// chain still requires a valid anchor for every action, so dummies look
 	// like real spends.
-	Anchor     fr.Element
-	Nullifier  fr.Element
-	Commitment fr.Element // the output note's cm
-	Cv         Point
-	Ciphertext []byte // the output note, encrypted; bound by the sighash
-	Proof      []byte
+	Anchor        fr.Element
+	Nullifier     fr.Element
+	Commitment    fr.Element // the output note's cm
+	Cv            Point
+	Rk            Point  // re-randomized spend authorization key (never infinity)
+	SpendAuthSig  []byte // 96-byte Grumpkin Schnorr sig over sighash under Rk
+	Ciphertext    []byte // the output note, encrypted; bound by the sighash
+	OutCiphertext []byte // 80-byte outgoing viewing ciphertext; bound by the sighash
+	Proof         []byte
 }
 
 // Balance is value of one asset leaving the pool: the bundle's spends of it
@@ -51,20 +54,23 @@ type Bundle struct {
 	BindingSig []byte
 }
 
-// Digest is what the sighash binds of a bundle: every field but the proofs
-// and the binding signature (both are made over the sighash).
+// Digest is what the sighash binds of a bundle: every field but the proofs,
+// spend-auth signatures and the binding signature (all are made over the
+// sighash).
 //
 //	H(TAG_BUNDLE, N,
-//	  anchor_0, nf_0, cm_0, cvx_0, cvy_0, Bytes(ct_0), ...,
+//	  anchor_0, nf_0, cm_0, cvx_0, cvy_0, rkx_0, rky_0, Bytes(ct_0), Bytes(out_ct_0), ...,
 //	  M, asset_0, value_0, ...)
 //
 // N and M are counts; the Poseidon2 sponge also absorbs the input length.
 func (b *Bundle) Digest() fr.Element {
-	in := make([]fr.Element, 0, 3+6*len(b.Actions)+2*len(b.Balances))
+	in := make([]fr.Element, 0, 3+9*len(b.Actions)+2*len(b.Balances))
 	in = append(in, TagBundle, privacy.U64(uint64(len(b.Actions))))
 	for _, a := range b.Actions {
 		x, y := XY(a.Cv)
-		in = append(in, a.Anchor, a.Nullifier, a.Commitment, x, y, privacy.Bytes(a.Ciphertext))
+		rkx, rky := XY(a.Rk)
+		in = append(in, a.Anchor, a.Nullifier, a.Commitment, x, y, rkx, rky,
+			privacy.Bytes(a.Ciphertext), privacy.Bytes(a.OutCiphertext))
 	}
 	in = append(in, privacy.U64(uint64(len(b.Balances))))
 	for _, bal := range b.Balances {
@@ -148,6 +154,12 @@ func (b *Bundle) ValidateBasic() error {
 		if !a.Cv.IsOnCurve() {
 			return fmt.Errorf("%w: action %d cv", ErrMalformedBundle, i)
 		}
+		if !a.Rk.IsOnCurve() || a.Rk.IsInfinity() {
+			return fmt.Errorf("%w: action %d rk", ErrMalformedBundle, i)
+		}
+		if len(a.SpendAuthSig) != SpendAuthSigSize {
+			return fmt.Errorf("%w: action %d spend auth sig must be %d bytes", ErrMalformedBundle, i, SpendAuthSigSize)
+		}
 		if seen[a.Nullifier] {
 			return fmt.Errorf("%w: duplicate nullifier", ErrMalformedBundle)
 		}
@@ -166,18 +178,34 @@ func (b *Bundle) ValidateBasic() error {
 	return nil
 }
 
-// PublicInputs is action i's public inputs, in the circuit's order.
+// PublicInputs is action i's public inputs, in the circuit's order:
+// anchor, nf, cm_out, cv_x, cv_y, rk_x, rk_y, sighash.
 func (b *Bundle) PublicInputs(i int, sighash fr.Element) [][]byte {
 	a := b.Actions[i]
 	x, y := XY(a.Cv)
+	rkx, rky := XY(a.Rk)
 	return [][]byte{
 		privacy.FieldBytes(a.Anchor),
 		privacy.FieldBytes(a.Nullifier),
 		privacy.FieldBytes(a.Commitment),
 		privacy.FieldBytes(x),
 		privacy.FieldBytes(y),
+		privacy.FieldBytes(rkx),
+		privacy.FieldBytes(rky),
 		privacy.FieldBytes(sighash),
 	}
+}
+
+// CheckSpendAuths verifies every action's spend-authorization signature under
+// its randomized key rk over sighash. Cheap (Grumpkin Schnorr), so callers
+// run it before any proof.
+func (b *Bundle) CheckSpendAuths(sighash fr.Element) error {
+	for i, a := range b.Actions {
+		if err := VerifySpendAuth(a.Rk, sighash, a.SpendAuthSig); err != nil {
+			return fmt.Errorf("action %d: %w", i, err)
+		}
+	}
+	return nil
 }
 
 // ProofVerifier verifies one action proof (zk/ultrahonk.Verify with the
@@ -204,6 +232,9 @@ func (b *Bundle) Verify(sighash fr.Element, base BaseFunc, verify ProofVerifier)
 		return err
 	}
 	if err := b.CheckBalance(sighash, base); err != nil {
+		return err
+	}
+	if err := b.CheckSpendAuths(sighash); err != nil {
 		return err
 	}
 	return VerifyProofs([]*Bundle{b}, sighash, verify)

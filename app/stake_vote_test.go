@@ -36,6 +36,7 @@ import (
 	"github.com/earth-network/earth/zk/debt"
 	"github.com/earth-network/earth/zk/indexed"
 	"github.com/earth-network/earth/zk/merkle"
+	"github.com/earth-network/earth/zk/orchard"
 	"github.com/earth-network/earth/zk/privacy"
 )
 
@@ -104,6 +105,7 @@ type votePlan struct {
 	debts    []debt.Witness
 	debtRoot []byte
 	snap     sstypes.ProposalSnapshot
+	alpha    fr.Element
 }
 
 // votePlanFor lays out the vote witness of ns (1..MaxVoteNotes notes of one
@@ -159,6 +161,8 @@ func (e *stakeEnv) votePlanFor(ns []*snote, proposalID uint64) *votePlan {
 		}
 		vp.debts = append(vp.debts, dw)
 	}
+	e.w.seq++
+	vp.alpha = ssDet("vote-alpha", e.w.seq)
 	return vp
 }
 
@@ -185,7 +189,9 @@ func (e *stakeEnv) voteWitness(m *sstypes.MsgStakeVote, vp *votePlan, sighash fr
 		}
 		return &snote{rho: padR(vp.notes, m.ProposalId, i)} // padding: r in rho
 	}
-	fmt.Fprintf(&b, "nk = %s\n", tomlQ(e.w.nk))
+	ak := orchard.SpendAuthKey(shieldedtest.DetASK(e.w.nk))
+	akx, aky := orchard.XY(ak)
+	fmt.Fprintf(&b, "ak_x = %s\nak_y = %s\nalpha = %s\nnk = %s\n", tomlQ(akx), tomlQ(aky), tomlQ(vp.alpha), tomlQ(e.w.nk))
 	arr("amount", func(i int) string { return tomlU(note(i).amount) })
 	arr("rho", func(i int) string { return tomlQ(note(i).rho) })
 	arr("rcm", func(i int) string { return tomlQ(note(i).rcm) })
@@ -225,7 +231,7 @@ func (e *stakeEnv) voteWitness(m *sstypes.MsgStakeVote, vp *votePlan, sighash fr
 	fmt.Fprintf(&b, "note_root = \"0x%x\"\nnf_root = \"0x%x\"\ndebt_root = \"0x%x\"\nasset = \"0x%x\"\nweight = \"%d\"\nproposal_id = \"%d\"\n",
 		pub[0], pub[1], pub[2], pub[3], m.Weight, m.ProposalId)
 	arr("vnf", func(i int) string { return fmt.Sprintf(`"0x%x"`, pub[6+i]) })
-	fmt.Fprintf(&b, "sighash = \"0x%x\"\n", pub[6+n])
+	fmt.Fprintf(&b, "rk_x = \"0x%x\"\nrk_y = \"0x%x\"\nsighash = \"0x%x\"\n", pub[6+n], pub[6+n+1], pub[6+n+2])
 	return b.String(), pub
 }
 
@@ -277,8 +283,10 @@ func (e *stakeEnv) stakeVoteNotesMsg(ns []*snote, proposalID uint64, opts []*v1.
 	}
 	vp := e.votePlanFor(ns, proposalID)
 	fee := e.feeOnly()
+	ak := orchard.SpendAuthKey(shieldedtest.DetASK(e.w.nk))
 	m := &sstypes.MsgStakeVote{Bundle: fee.b, ProposalId: proposalID, Validator: v, Options: opts,
-		Weight: weight, VoteNullifiers: e.voteNullifiers(ns, proposalID), DebtRoot: vp.debtRoot, Vintage: vin}
+		Weight: weight, VoteNullifiers: e.voteNullifiers(ns, proposalID), DebtRoot: vp.debtRoot, Vintage: vin,
+		Rk: orchard.PointBytes(orchard.RandomizeAK(ak, vp.alpha))}
 	if !prove {
 		unproven(m)
 		return m, fee, vp
@@ -287,6 +295,11 @@ func (e *stakeEnv) stakeVoteNotesMsg(ns []*snote, proposalID uint64, opts []*v1.
 	proof, err := e.tryProveVote(m, vp)
 	require.NoError(e.t, err)
 	m.Proof = proof
+	sighash, err := shieldedtypes.Sighash(m, ssChainID, ssTx, e.app.AuthKeeper.AddressCodec())
+	require.NoError(e.t, err)
+	rsk := orchard.RandomizeASK(shieldedtest.DetASK(e.w.nk), vp.alpha)
+	m.SpendAuthSig, err = orchard.SignSpendAuth(rsk, sighash, bytes.NewReader(make([]byte, 32)))
+	require.NoError(e.t, err)
 	return m, fee, vp
 }
 
@@ -422,12 +435,17 @@ func TestStakeVoteConcurrentProposals(t *testing.T) {
 	require.Equal(t, sstypes.ErrVoteNullifierUsed.ABCICode(), res.Code, res.Log)
 	// A fresh (forged) vote nullifier for n on prop1: the proof does not
 	// verify.
-	forged, fp, _ := e.stakeVoteMsg(n, prop1, v1.NewNonSplitVoteOption(v1.OptionNo), 0, false)
+	forged, fp, fvp := e.stakeVoteMsg(n, prop1, v1.NewNonSplitVoteOption(v1.OptionNo), 0, false)
 	forged.VoteNullifiers[0] = privacy.FieldBytes(ssDet("forged-vnf", 0))
 	forged.VoteNullifiers[1] = privacy.FieldBytes(ssDet("forged-pad", 0)) // the first vote's padding is used too
 	forgedProof := *forged
 	e.prove(&forgedProof, fp)
 	forgedProof.Proof = make([]byte, shieldedtypes.ProofBytes)
+	fsh, err := shieldedtypes.Sighash(&forgedProof, ssChainID, ssTx, e.app.AuthKeeper.AddressCodec())
+	require.NoError(t, err)
+	frsk := orchard.RandomizeASK(shieldedtest.DetASK(e.w.nk), fvp.alpha)
+	forgedProof.SpendAuthSig, err = orchard.SignSpendAuth(frsk, fsh, bytes.NewReader(make([]byte, 32)))
+	require.NoError(t, err)
 	res = e.checkTx(e.privateTx(&forgedProof))
 	require.Equal(t, sstypes.ErrInvalidStakeProof.ABCICode(), res.Code, res.Log)
 

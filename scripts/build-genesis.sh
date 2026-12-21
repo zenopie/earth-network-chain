@@ -126,7 +126,7 @@ g['app_state']['personhood']['params']['verifying_keys'] = vks
 svks = od()
 for p in sorted(glob.glob(os.path.join(src, 'shielded-verifying-keys', '*.vk.b64'))):
     svks[os.path.basename(p)[:-len('.vk.b64')]] = open(p).read().strip()
-missing = {'action', 'membership', 'stake', 'vote', 'move'} - set(svks)
+missing = {'action', 'membership', 'stake', 'vote', 'move', 'claim'} - set(svks)
 if missing:
     sys.exit('networks/genesis/shielded-verifying-keys lacks %s: run scripts/privacy-vks.sh'
              % ', '.join(sorted(missing)))

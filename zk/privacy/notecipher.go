@@ -1,6 +1,7 @@
 package privacy
 
 import (
+	"bytes"
 	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/binary"
@@ -294,3 +295,113 @@ func decryptBlind(salt []byte, version byte, ct []byte, ek [32]byte) (BlindNote,
 // WalletStakeCiphertextBytes is the length of every stake proof output's
 // ciphertext: 32 + 1 + 32 + 8 + 32 + 32 + 32 + 8 + 8 + 16.
 const WalletStakeCiphertextBytes = 32 + 1 + 32 + 8 + 32 + 32 + 32 + 8 + 8 + 16
+
+// ---- Outgoing viewing ciphertext ("earth.out.v1") ---------------------------
+//
+// Each bundle action carries an 80-byte out_ciphertext encrypted under the
+// sender's ovk so an OVK/FVK holder can recover sent outputs (recipient,
+// amount, asset, memo) from chain data alone:
+//
+//	key = HKDF-SHA256(ikm = ovk (32), salt = "earth.out.v1", info = cm (32) || cv (64) || epk (32))
+//	pt  = recipient_ek_pub (32) || esk (32)
+//	out_ciphertext = ChaCha20-Poly1305(key, nonce = 12 zero bytes, aad = none, pt)
+//
+// Dummy outputs carry 80 random bytes (indistinguishable).
+
+const (
+	// OutPlaintextBytes is recipient_ek_pub (32) + esk (32).
+	OutPlaintextBytes = 32 + 32
+	// OutCiphertextBytes is OutPlaintextBytes + Poly1305 tag = 80 bytes.
+	OutCiphertextBytes = OutPlaintextBytes + chacha20poly1305.Overhead
+)
+
+var outSalt = []byte("earth.out.v1")
+
+func outKey(ovk [32]byte, cm fr.Element, cvBytes []byte, epk []byte) ([]byte, error) {
+	if len(cvBytes) != 64 || len(epk) != 32 {
+		return nil, errors.New("out_ciphertext: cv must be 64 bytes and epk 32 bytes")
+	}
+	info := make([]byte, 0, 32+64+32)
+	info = append(info, FieldBytes(cm)...)
+	info = append(info, cvBytes...)
+	info = append(info, epk...)
+	key := make([]byte, chacha20poly1305.KeySize)
+	if _, err := io.ReadFull(hkdf.New(sha256.New, ovk[:], outSalt, info), key); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// EncryptOutCiphertext encrypts (recipientEKPub || esk) under ovk bound to
+// (cm, cv, epk).
+func EncryptOutCiphertext(ovk, recipientEKPub, esk [32]byte, cm fr.Element, cvBytes []byte, epk []byte) ([]byte, error) {
+	key, err := outKey(ovk, cm, cvBytes, epk)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := chacha20poly1305.New(key)
+	if err != nil {
+		return nil, err
+	}
+	pt := make([]byte, 0, OutPlaintextBytes)
+	pt = append(pt, recipientEKPub[:]...)
+	pt = append(pt, esk[:]...)
+	return aead.Seal(nil, make([]byte, chacha20poly1305.NonceSize), pt, nil), nil
+}
+
+// DecryptOutCiphertext opens an 80-byte out_ciphertext under ovk.
+func DecryptOutCiphertext(ovk [32]byte, outCt []byte, cm fr.Element, cvBytes []byte, epk []byte) (recipientEKPub [32]byte, esk [32]byte, err error) {
+	if len(outCt) != OutCiphertextBytes {
+		return recipientEKPub, esk, errors.New("out_ciphertext: wrong length")
+	}
+	key, err := outKey(ovk, cm, cvBytes, epk)
+	if err != nil {
+		return recipientEKPub, esk, err
+	}
+	aead, err := chacha20poly1305.New(key)
+	if err != nil {
+		return recipientEKPub, esk, err
+	}
+	pt, err := aead.Open(nil, make([]byte, chacha20poly1305.NonceSize), outCt, nil)
+	if err != nil || len(pt) != OutPlaintextBytes {
+		return recipientEKPub, esk, errors.New("out_ciphertext: not ours")
+	}
+	copy(recipientEKPub[:], pt[:32])
+	copy(esk[:], pt[32:64])
+	return recipientEKPub, esk, nil
+}
+
+// DecryptNoteWithEsk opens a v1 note ciphertext using the sender's ephemeral
+// secret esk and the recipient's ekPub (used by OVK recovery and erthpay1...
+// per-tx payment disclosure verification). Verifies that epk in ct matches
+// X25519(esk, G).
+func DecryptNoteWithEsk(ct []byte, cm fr.Element, recipientEKPub, esk [32]byte) (NotePlaintext, error) {
+	if len(ct) != NoteCiphertextBytes {
+		return NotePlaintext{}, errors.New("note: wrong ciphertext length")
+	}
+	epk := ct[:32]
+	wantEpk, err := curve25519.X25519(esk[:], curve25519.Basepoint)
+	if err != nil {
+		return NotePlaintext{}, fmt.Errorf("note: %w", err)
+	}
+	if !bytes.Equal(epk, wantEpk) {
+		return NotePlaintext{}, errors.New("note: esk does not match ciphertext epk")
+	}
+	shared, err := curve25519.X25519(esk[:], recipientEKPub[:])
+	if err != nil {
+		return NotePlaintext{}, fmt.Errorf("note: %w", err)
+	}
+	key, err := noteKey(shared, epk, cm)
+	if err != nil {
+		return NotePlaintext{}, err
+	}
+	aead, err := chacha20poly1305.New(key)
+	if err != nil {
+		return NotePlaintext{}, err
+	}
+	pt, err := aead.Open(nil, make([]byte, chacha20poly1305.NonceSize), ct[32:], nil)
+	if err != nil {
+		return NotePlaintext{}, errors.New("note: decryption failed")
+	}
+	return parseNotePlaintext(pt)
+}

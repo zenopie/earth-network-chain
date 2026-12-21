@@ -139,8 +139,9 @@ func TestSighashBindsEverything(t *testing.T) {
 	i := shieldedtest.Unshield2
 
 	mutations := map[string]func(m *types.MsgSend){
-		"receiver":   func(m *types.MsgSend) { m.Receiver = f.bech(f.addr("thief")) },
-		"ciphertext": func(m *types.MsgSend) { m.Bundle.Actions[1].Ciphertext = shieldedtest.NoteCT("garbage") },
+		"receiver":       func(m *types.MsgSend) { m.Receiver = f.bech(f.addr("thief")) },
+		"ciphertext":     func(m *types.MsgSend) { m.Bundle.Actions[1].Ciphertext = shieldedtest.NoteCT("garbage") },
+		"out_ciphertext": func(m *types.MsgSend) { m.Bundle.Actions[1].OutCiphertext = bytes.Repeat([]byte{0x99}, privacy.OutCiphertextBytes) },
 		"commitment": func(m *types.MsgSend) {
 			m.Bundle.Actions[0].Commitment = privacy.FieldBytes(shieldedtest.Det("x", 1))
 		},
@@ -156,11 +157,24 @@ func TestSighashBindsEverything(t *testing.T) {
 			require.NoError(t, m.ValidateBasic())
 			require.ErrorIs(t, f.verify(f.ctx, m), types.ErrInvalidBindingSig)
 			// Re-signed over the new sighash with the true bsk: the
-			// balance holds, the proofs do not.
+			// balance holds, spend-auth signatures do not.
 			sh, err := types.Sighash(m, shieldedtest.ChainID, testTx, f.ac)
 			require.NoError(t, err)
 			m.Bundle.BindingSig, err = orchard.SignBinding(orchard.BindingSigningKey(s.Bsk(i)), sh, bytes.NewReader(make([]byte, 32)))
 			require.NoError(t, err)
+			require.ErrorIs(t, f.verify(f.ctx, m), types.ErrInvalidSpendAuthSig)
+			// Re-sign spend-auth with each action's true rsk: balance and
+			// spend-auth hold, the ZK proofs do not.
+			sd := s.Sends[i]
+			for j := range m.Bundle.Actions {
+				orig := j
+				if name == "actions swapped" {
+					orig = 1 - j
+				}
+				rsk := orchard.RandomizeASK(sd.Owner.ASK, sd.Alpha(orig))
+				m.Bundle.Actions[j].SpendAuthSig, err = orchard.SignSpendAuth(rsk, sh, bytes.NewReader(make([]byte, 32)))
+				require.NoError(t, err)
+			}
 			require.ErrorIs(t, f.verify(f.ctx, m), types.ErrInvalidProof)
 		})
 	}
@@ -254,11 +268,17 @@ func TestNegatedBaseInflationNeedsAnImpossibleProof(t *testing.T) {
 	}
 	rho1, rcm1 := dummy(0)
 	rho2, rcm2 := dummy(1)
+	ak := shieldedtest.Alice.AK()
+	akx, aky := orchard.XY(ak)
+	a0, a1, a2 := shieldedtest.Det("forge/alpha", 0), shieldedtest.Det("forge/alpha", 1), shieldedtest.Det("forge/alpha", 2)
+	outCt := bytes.Repeat([]byte{0x44}, privacy.OutCiphertextBytes)
 	b := types.Bundle{Actions: []types.Action{
 		{Anchor: privacy.FieldBytes(root), Nullifier: privacy.FieldBytes(privacy.NF(shieldedtest.Alice.NK, rho1, 0)),
-			Commitment: privacy.FieldBytes(out1.CM()), Cv: orchard.PointBytes(cv1), Ciphertext: shieldedtest.NoteCT("forge/1")},
+			Commitment: privacy.FieldBytes(out1.CM()), Cv: orchard.PointBytes(cv1), Rk: orchard.PointBytes(orchard.RandomizeAK(ak, a0)),
+			Ciphertext: shieldedtest.NoteCT("forge/1"), OutCiphertext: outCt},
 		{Anchor: privacy.FieldBytes(root), Nullifier: privacy.FieldBytes(privacy.NF(shieldedtest.Alice.NK, rho2, 0)),
-			Commitment: privacy.FieldBytes(out2.CM()), Cv: orchard.PointBytes(cv2), Ciphertext: shieldedtest.NoteCT("forge/2")},
+			Commitment: privacy.FieldBytes(out2.CM()), Cv: orchard.PointBytes(cv2), Rk: orchard.PointBytes(orchard.RandomizeAK(ak, a1)),
+			Ciphertext: shieldedtest.NoteCT("forge/2"), OutCiphertext: outCt},
 	}}
 	// A MsgSend must pay a fee, and nothing is spent: the forger mints the
 	// fee the same way, a third action committing +1*G_uerth (a -G_uerth
@@ -272,12 +292,18 @@ func TestNegatedBaseInflationNeedsAnImpossibleProof(t *testing.T) {
 	out3 := out1
 	out3.Rho, out3.Denom, out3.Value = shieldedtest.Det("forge/rho", 2), types.FeeDenom, 1
 	m.Bundle.Actions = append(m.Bundle.Actions, types.Action{Anchor: privacy.FieldBytes(root),
-		Nullifier: privacy.FieldBytes(privacy.NF(shieldedtest.Alice.NK, rho3, 0)), Commitment: privacy.FieldBytes(out3.CM()), Cv: orchard.PointBytes(cv3),
-		Ciphertext: shieldedtest.NoteCT("forge/3")})
+		Nullifier: privacy.FieldBytes(privacy.NF(shieldedtest.Alice.NK, rho3, 0)), Commitment: privacy.FieldBytes(out3.CM()),
+		Cv: orchard.PointBytes(cv3), Rk: orchard.PointBytes(orchard.RandomizeAK(ak, a2)),
+		Ciphertext: shieldedtest.NoteCT("forge/3"), OutCiphertext: outCt})
 	sighash, err := types.Sighash(m, shieldedtest.ChainID, testTx, f.ac)
 	require.NoError(t, err)
 	m.Bundle.BindingSig, err = orchard.SignBinding(orchard.BindingSigningKey([]fr.Element{r1, r2, r3}), sighash, bytes.NewReader(make([]byte, 32)))
 	require.NoError(t, err)
+	for idx, al := range []fr.Element{a0, a1, a2} {
+		rsk := orchard.RandomizeASK(shieldedtest.Alice.ASK, al)
+		m.Bundle.Actions[idx].SpendAuthSig, err = orchard.SignSpendAuth(rsk, sighash, bytes.NewReader(make([]byte, 32)))
+		require.NoError(t, err)
+	}
 
 	// 1. At the binding level the forgery balances.
 	ob, err := m.Bundle.ToOrchard()
@@ -286,11 +312,11 @@ func TestNegatedBaseInflationNeedsAnImpossibleProof(t *testing.T) {
 
 	// 2. The honest action has a proof; the forged one has no witness.
 	pub0 := ob.PublicInputs(0, sighash)
-	toml0 := shieldedtest.ActionToml(shieldedtest.ActionInputs{NK: shieldedtest.Alice.NK, SAsset: privacy.AssetID(types.FeeDenom),
+	toml0 := shieldedtest.ActionToml(shieldedtest.ActionInputs{AkX: akx, AkY: aky, Alpha: a0, NK: shieldedtest.Alice.NK, SAsset: privacy.AssetID(types.FeeDenom),
 		SRho: rho1, SRcm: rcm1, OAsset: anml, OValue: v, OPC: out1.PC(), Rcv: r1}, pub0)
 	m.Bundle.Actions[0].Proof = f.prover.Prove(t, toml0, pub0)
 	pub1 := ob.PublicInputs(1, sighash)
-	toml1 := shieldedtest.ActionToml(shieldedtest.ActionInputs{NK: shieldedtest.Alice.NK, SAsset: privacy.AssetID(types.FeeDenom),
+	toml1 := shieldedtest.ActionToml(shieldedtest.ActionInputs{AkX: akx, AkY: aky, Alpha: a1, NK: shieldedtest.Alice.NK, SAsset: privacy.AssetID(types.FeeDenom),
 		SRho: rho2, SRcm: rcm2, OAsset: anml, OValue: v, OPC: out2.PC(), Rcv: r2}, pub1)
 	if shieldedtest.Circuits() != "" {
 		_, err := f.prover.TryProve(toml1, pub1)

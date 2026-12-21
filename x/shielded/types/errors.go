@@ -24,4 +24,5 @@ var (
 	ErrReleaseMap               = errors.Register(ModuleName, 1116, "bundle balances do not match where the msg sends them")
 	ErrInsufficientVaultBalance = errors.Register(ModuleName, 1117, "insufficient contract vault balance")
 	ErrInvalidVaultAction       = errors.Register(ModuleName, 1118, "invalid shielded contract vault action")
+	ErrInvalidSpendAuthSig      = errors.Register(ModuleName, 1119, "spend authorization signature does not verify")
 )

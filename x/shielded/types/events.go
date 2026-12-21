@@ -23,10 +23,12 @@ const (
 	EventTypeVaultSwap     = "shielded_vault_swap"
 	EventTypeVaultRefund   = "shielded_vault_refund"
 
-	AttributeKeyPosition   = "position"
-	AttributeKeyCommitment = "commitment" // hex
-	AttributeKeyCiphertext = "ciphertext" // base64, may be empty
-	AttributeKeyNullifier  = "nullifier"  // hex
+	AttributeKeyPosition      = "position"
+	AttributeKeyCommitment    = "commitment"     // hex
+	AttributeKeyCiphertext    = "ciphertext"     // base64, may be empty
+	AttributeKeyOutCiphertext = "out_ciphertext" // base64, 80B for bundle outputs
+	AttributeKeyCv            = "cv"             // hex, 64B for bundle outputs
+	AttributeKeyNullifier     = "nullifier"      // hex
 	AttributeKeyRoot       = "root"       // hex
 	AttributeKeyTreeSize   = "tree_size"
 	AttributeKeyHeight     = "height"

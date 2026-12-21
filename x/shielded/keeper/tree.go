@@ -90,6 +90,13 @@ func (k Keeper) Commitment(ctx context.Context, position uint64) ([]byte, error)
 // appendNote appends cm and emits the note event an indexer rebuilds the
 // tree from. The caller has validated cm as a canonical field element.
 func (k Keeper) appendNote(ctx context.Context, cm []byte, ciphertext []byte) (uint64, error) {
+	return k.appendNoteWithOut(ctx, cm, ciphertext, nil, nil)
+}
+
+// appendNoteWithOut appends cm and emits shielded_note including cv (hex) and
+// out_ciphertext (base64) for bundle actions so OVK/FVK wallets can recover
+// outgoing notes directly from indexed events.
+func (k Keeper) appendNoteWithOut(ctx context.Context, cm, ciphertext, cv, outCiphertext []byte) (uint64, error) {
 	leaf, err := privacy.FieldFromBytes(cm)
 	if err != nil {
 		return 0, errorsmod.Wrap(types.ErrInvalidNote, err.Error())
@@ -107,11 +114,18 @@ func (k Keeper) appendNote(ctx context.Context, cm []byte, ciphertext []byte) (u
 	if err := k.TreeSize.Set(ctx, t.Size()); err != nil {
 		return 0, err
 	}
-	sdk.UnwrapSDKContext(ctx).EventManager().EmitEvent(sdk.NewEvent(types.EventTypeNote,
+	attrs := []sdk.Attribute{
 		sdk.NewAttribute(types.AttributeKeyPosition, strconv.FormatUint(pos, 10)),
 		sdk.NewAttribute(types.AttributeKeyCommitment, hex.EncodeToString(cm)),
 		sdk.NewAttribute(types.AttributeKeyCiphertext, base64.StdEncoding.EncodeToString(ciphertext)),
-	))
+	}
+	if len(cv) > 0 {
+		attrs = append(attrs, sdk.NewAttribute(types.AttributeKeyCv, hex.EncodeToString(cv)))
+	}
+	if len(outCiphertext) > 0 {
+		attrs = append(attrs, sdk.NewAttribute(types.AttributeKeyOutCiphertext, base64.StdEncoding.EncodeToString(outCiphertext)))
+	}
+	sdk.UnwrapSDKContext(ctx).EventManager().EmitEvent(sdk.NewEvent(types.EventTypeNote, attrs...))
 	return pos, nil
 }
 

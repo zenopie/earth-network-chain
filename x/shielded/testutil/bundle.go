@@ -7,6 +7,7 @@ import (
 
 	"cosmossdk.io/core/address"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	gfr "github.com/consensys/gnark-crypto/ecc/grumpkin/fr"
 
 	"github.com/earth-network/earth/x/shielded/types"
 	"github.com/earth-network/earth/zk/merkle"
@@ -21,8 +22,10 @@ import (
 // Seed, so a deterministic test produces the same public inputs, and so the
 // same cached proofs, on every run.
 
-// PlanSpend is a note being spent: its owner's nk, its opening and position.
+// PlanSpend is a note being spent: its owner's ask (optional; defaults to
+// DetASK(NK)) and nk, its opening and position.
 type PlanSpend struct {
+	ASK      gfr.Element
 	NK       fr.Element
 	Denom    string
 	Value    uint64
@@ -30,13 +33,22 @@ type PlanSpend struct {
 	Position uint64
 }
 
+func (s PlanSpend) ask() gfr.Element {
+	if !s.ASK.IsZero() {
+		return s.ASK
+	}
+	return DetASK(s.NK)
+}
+
 // PlanOutput is an action's output note: asset, value and pc (value 0 is a
-// dummy). Ciphertext is emitted as is.
+// dummy). Ciphertext and OutCiphertext are emitted as is (defaults generated
+// when nil).
 type PlanOutput struct {
-	Denom      string
-	Value      uint64
-	PC         fr.Element
-	Ciphertext []byte
+	Denom         string
+	Value         uint64
+	PC            fr.Element
+	Ciphertext    []byte
+	OutCiphertext []byte
 }
 
 // PlanAction is one action: Spend nil is a dummy spend (value 0, a fresh rho
@@ -70,6 +82,9 @@ func (p *Plan) spend(j int) PlanSpend {
 
 // Rcv is action j's value-commitment randomness.
 func (p *Plan) Rcv(j int) fr.Element { return p.det("rcv", j) }
+
+// Alpha is action j's spend-authorization re-randomizer.
+func (p *Plan) Alpha(j int) fr.Element { return p.det("alpha", j) }
 
 // Balances is the plan's value balance: per denom, spends less outputs, each
 // positive, in denom order. It panics on a plan creating value.
@@ -109,16 +124,24 @@ func (p *Plan) Unproven() (types.Bundle, error) {
 			out.Denom = types.FeeDenom
 		}
 		cv := orchard.ValueCommit(privacy.AssetID(s.Denom), s.Value, privacy.AssetID(out.Denom), out.Value, p.Rcv(j))
+		ak := orchard.SpendAuthKey(s.ask())
+		rk := orchard.RandomizeAK(ak, p.Alpha(j))
 		ct := out.Ciphertext
 		if ct == nil {
 			ct = NoteCT(fmt.Sprintf("plan-ct:%s:%d", p.Seed, j))
 		}
+		outCt := out.OutCiphertext
+		if outCt == nil {
+			outCt = bytes.Repeat([]byte{byte(j + 0x31)}, privacy.OutCiphertextBytes)
+		}
 		b.Actions = append(b.Actions, types.Action{
-			Anchor:     privacy.FieldBytes(root),
-			Nullifier:  privacy.FieldBytes(privacy.NF(s.NK, s.Rho, uint32(s.Position))),
-			Commitment: privacy.FieldBytes(privacy.CM(privacy.AssetID(out.Denom), out.Value, out.PC)),
-			Cv:         orchard.PointBytes(cv),
-			Ciphertext: ct,
+			Anchor:        privacy.FieldBytes(root),
+			Nullifier:     privacy.FieldBytes(privacy.NF(s.NK, s.Rho, uint32(s.Position))),
+			Commitment:    privacy.FieldBytes(privacy.CM(privacy.AssetID(out.Denom), out.Value, out.PC)),
+			Cv:            orchard.PointBytes(cv),
+			Rk:            orchard.PointBytes(rk),
+			Ciphertext:    ct,
+			OutCiphertext: outCt,
 		})
 	}
 	return b, nil
@@ -151,13 +174,19 @@ func (p *Plan) Prove(b *types.Bundle, sighash fr.Element, prove ProveFunc) error
 			out.Denom = types.FeeDenom
 		}
 		pub := ob.PublicInputs(j, sighash)
+		akx, aky := orchard.XY(orchard.SpendAuthKey(s.ask()))
 		toml := ActionToml(ActionInputs{
+			AkX: akx, AkY: aky, Alpha: p.Alpha(j),
 			NK: s.NK, SAsset: privacy.AssetID(s.Denom), SValue: s.Value, SRho: s.Rho, SRcm: s.Rcm,
 			SPos: uint32(s.Position), SPath: path[:], OAsset: privacy.AssetID(out.Denom), OValue: out.Value,
 			OPC: out.PC, Rcv: p.Rcv(j),
 		}, pub)
 		if b.Actions[j].Proof, err = prove(toml, pub); err != nil {
 			return fmt.Errorf("plan %s action %d: %w", p.Seed, j, err)
+		}
+		rsk := orchard.RandomizeASK(s.ask(), p.Alpha(j))
+		if b.Actions[j].SpendAuthSig, err = orchard.SignSpendAuth(rsk, sighash, bytes.NewReader(make([]byte, 32))); err != nil {
+			return fmt.Errorf("plan %s action %d spend auth: %w", p.Seed, j, err)
 		}
 		rcvs[j] = p.Rcv(j)
 	}

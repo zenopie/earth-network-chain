@@ -34,6 +34,7 @@ import (
 	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
 	sskeeper "github.com/earth-network/earth/x/shieldedstaking/keeper"
 	sstypes "github.com/earth-network/earth/x/shieldedstaking/types"
+	"github.com/earth-network/earth/zk/orchard"
 	"github.com/earth-network/earth/zk/privacy"
 )
 
@@ -93,7 +94,8 @@ func fakeStake(label string, credit bool) sstypes.StakeProof {
 		Nullifiers:      [][]byte{privacy.FieldBytes(ssDet("fake-snf/"+label, 0)), privacy.FieldBytes(ssDet("fake-snf/"+label, 2))},
 		GroundworksTags: [][]byte{privacy.FieldBytes(ssDet("fake-sgw/"+label, 0)), privacy.FieldBytes(ssDet("fake-sgw/"+label, 2))},
 		Commitment:      privacy.FieldBytes(ssDet("fake-scm/"+label, 0)), Ciphertext: shieldedtest.StakeCT("fake/" + label),
-		CreditNullifier: z, CreditCommitment: z, CreditGroundworksTag: z, VoteTag: z, CreditVoteTag: z, PendingKey: z}
+		CreditNullifier: z, CreditCommitment: z, CreditGroundworksTag: z, VoteTag: z, CreditVoteTag: z, PendingKey: z,
+		Rk: orchard.PointBytes(orchard.GSpend), SpendAuthSig: make([]byte, orchard.SpendAuthSigSize)}
 	if credit {
 		p.CreditNullifier = privacy.FieldBytes(ssDet("fake-snf/"+label, 1))
 		p.CreditGroundworksTag = privacy.FieldBytes(ssDet("fake-sgw/"+label, 1))
@@ -253,11 +255,16 @@ func TestEpochValidatorStarvation(t *testing.T) {
 // derth, is refused.
 func TestMinDelegation(t *testing.T) {
 	e := initStakeEnv(t)
+	// Set a 1 ERTH minimum delegation to test enforcement (earth-3 default is 0).
+	p, err := e.app.ShieldedStakingKeeper.Params.Get(e.ctx())
+	require.NoError(t, err)
+	p.MinDelegation = math.NewInt(ssErth)
+	require.NoError(t, e.app.ShieldedStakingKeeper.Params.Set(e.ctx(), p))
 	e.fundPoolDirect(10_000 * ssErth)
 	v, _ := e.createValidator(1)
 	e.next(5 * time.Second)
 	m := fakeDelegateMsg(e.valoper(v), uint64(ssErth)-1, "dust")
-	_, err := e.tryFakeDelegate(m)
+	_, err = e.tryFakeDelegate(m)
 	require.ErrorContains(t, err, "at least")
 	_, err = sskeeper.NewActionHandler(e.app.ShieldedStakingKeeper).CheckPrivateAction(e.ctx(), m)
 	require.ErrorContains(t, err, "at least")

@@ -361,6 +361,7 @@ func TestShieldedVerifyingKeysAreSeeded(t *testing.T) {
 	g := loadGenesis(t)
 	tests := map[string]string{
 		"action":     "../x/shielded/testdata/action.vk",
+		"claim":      "../x/personhood/testdata/app/claim.vk",
 		"membership": "../x/personhood/testdata/app/membership.vk",
 		"stake":      "../x/shieldedstaking/testdata/stake.vk",
 		"vote":       "../x/shieldedstaking/testdata/vote.vk",

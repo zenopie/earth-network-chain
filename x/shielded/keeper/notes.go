@@ -262,7 +262,8 @@ func (k Keeper) executeBundle(ctx context.Context, b *types.Bundle) ([]uint64, e
 	}
 	positions := make([]uint64, 0, len(b.Actions))
 	for i := range b.Actions {
-		pos, err := k.appendNote(ctx, b.Actions[i].Commitment, b.Actions[i].Ciphertext)
+		a := &b.Actions[i]
+		pos, err := k.appendNoteWithOut(ctx, a.Commitment, a.Ciphertext, a.Cv, a.OutCiphertext)
 		if err != nil {
 			return nil, err
 		}

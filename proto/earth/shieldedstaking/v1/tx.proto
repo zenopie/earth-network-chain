@@ -84,9 +84,10 @@ message MsgUpdateParamsResponse {}
 // The chain supplies asset (the msg's stake asset id), v_in (derth it credits), v_out (derth leaving), cr_asset,
 // cr_v_in, cr_move_time (0, 0 and 0 unless the msg credits a second asset:
 // a redelegation's derth/<dst> and its move_time) and the sighash. Public
-// input order: anchor, asset, nf_0, nf_1, cm_out, v_in, v_out, clear_before,
-// debt_root, cr_asset, cr_nf, cr_cm, cr_v_in, cr_move_time, gw_0, gw_1,
-// cr_gw, gw_out, w_out, cr_gw_out, cr_w_out, sighash.
+// Public input order: anchor, asset, nf_0, nf_1, cm_out, v_in, v_out,
+// clear_before, debt_root, cr_asset, cr_nf, cr_cm, cr_v_in, cr_move_time,
+// gw_0, gw_1, cr_gw, gw_out, w_out, cr_gw_out, cr_w_out, p_key, p_time,
+// p_ex, rk_x, rk_y, sighash.
 //
 // An input of amount 0 publishes 0 (none) or its own would-be nullifier
 // H(TAG_SNF, nk, rho, position) (padding: indistinguishable from a real
@@ -164,6 +165,12 @@ message StakeProof {
   bytes pending_key = 22;
   uint64 pending_time = 23;
   uint64 pending_exposed = 24;
+  // rk is the re-randomized spend authorization key on Grumpkin (x || y,
+  // 64 bytes, never infinity): rk = ak + alpha * G_SPEND. Bound by sighash.
+  bytes rk = 25;
+  // spend_auth_sig is the 96-byte Grumpkin Schnorr signature over sighash
+  // under rk, proving spend authority over the stake notes.
+  bytes spend_auth_sig = 26;
 }
 
 // MsgDelegate: bundle releases amount uerth into the module for validator
@@ -313,13 +320,13 @@ message MsgUndelegateResponse {
 // An owner with more than two notes at a validator merges them first
 // (MsgRestake), or votes the rest in a second MsgStakeVote (its own weight).
 //
-// Public inputs (the chain supplies all but the proof, vote_nullifiers and
-// debt_root): note_root, nf_root, debt_root, asset =
+// Public inputs (the chain supplies all but the proof, vote_nullifiers,
+// debt_root and rk): note_root, nf_root, debt_root, asset =
 // AssetID(derth/<validator>), weight, proposal_id, vote_nullifiers[0..1],
-// sighash.
+// rk_x, rk_y, sighash.
 //
 // sighash fields: proposal_id, Bytes(validator), Bytes(OptionsBytes(options)),
-// weight, vote_nullifiers[0..1], debt_root.
+// weight, vote_nullifiers[0..1], debt_root, rk_x, rk_y.
 message MsgStakeVote {
   earth.shielded.v1.Bundle bundle = 1 [(gogoproto.nullable) = false];
   uint64 proposal_id = 2;
@@ -351,6 +358,12 @@ message MsgStakeVote {
   // (Query/Vintages). 0 names the base vintage (wallets before v1.3.0). A
   // non-zero vintage is appended to the sighash as U64(vintage).
   uint32 vintage = 12;
+  // rk is the re-randomized spend authorization key on Grumpkin (x || y,
+  // 64 bytes, never infinity): rk = ak + alpha * G_SPEND. Bound by sighash.
+  bytes rk = 13;
+  // spend_auth_sig is the 96-byte Grumpkin Schnorr signature over sighash
+  // under rk, proving spend authority over the voted stake notes.
+  bytes spend_auth_sig = 14;
 }
 
 // MsgStakeVoteResponse is empty (nothing is minted).

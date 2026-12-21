@@ -40,9 +40,9 @@ func TestAppScopeDomainSeparation(t *testing.T) {
 	}
 
 	// Signal must bind chainID, contract address, and payload.
-	s1 := privacy.AppSignal("earth-2", contractA, []byte("payload"))
+	s1 := privacy.AppSignal("earth-3", contractA, []byte("payload"))
 	s2 := privacy.AppSignal("earth-testnet", contractA, []byte("payload"))
-	s3 := privacy.AppSignal("earth-2", contractB, []byte("payload"))
+	s3 := privacy.AppSignal("earth-3", contractB, []byte("payload"))
 	require.NotEqual(t, s1, s2, "signal must bind chain_id")
 	require.NotEqual(t, s1, s3, "signal must bind calling contract address")
 }

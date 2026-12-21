@@ -24,10 +24,11 @@ func (k Keeper) InitGenesis(ctx context.Context, gs types.GenesisState) error {
 	if err := k.Params.Set(ctx, gs.Params); err != nil {
 		return err
 	}
-	// Ensure the pool and wasm_vault module accounts exist, with their
-	// permissions, before anything reads or pays them.
+	// Ensure the pool, wasm_vault and wasm_private_caller module accounts exist,
+	// with their permissions, before anything reads or pays them.
 	k.authKeeper.GetModuleAccount(ctx, types.ModuleName)
 	k.authKeeper.GetModuleAccount(ctx, types.WasmVaultModuleName)
+	k.authKeeper.GetModuleAccount(ctx, types.WasmPrivateCallerModuleName)
 
 	for _, a := range gs.Assets {
 		id, err := k.RegisterAsset(ctx, a.Denom)
@@ -135,7 +136,7 @@ func (k Keeper) InitGenesis(ctx context.Context, gs types.GenesisState) error {
 // ExportGenesis exports the pool.
 func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) {
 	var err error
-	gs := types.GenesisState{}
+	gs := types.GenesisState{VaultBalances: []types.ContractVaultBalance{}}
 	if gs.Params, err = k.Params.Get(ctx); err != nil {
 		return nil, err
 	}

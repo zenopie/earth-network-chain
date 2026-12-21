@@ -52,9 +52,22 @@ func (b *Bundle) ValidateBasic() error {
 		if _, err := orchard.PointFromBytes(a.Cv); err != nil {
 			return errorsmod.Wrapf(ErrInvalidBundle, "action %d cv: %v", i, err)
 		}
+		if len(a.Rk) != CvBytes {
+			return errorsmod.Wrapf(ErrInvalidBundle, "action %d: rk must be %d bytes", i, CvBytes)
+		}
+		if rk, err := orchard.PointFromBytes(a.Rk); err != nil || rk.IsInfinity() {
+			return errorsmod.Wrapf(ErrInvalidBundle, "action %d rk: invalid spend authorization key", i)
+		}
+		if len(a.SpendAuthSig) != orchard.SpendAuthSigSize {
+			return errorsmod.Wrapf(ErrInvalidBundle, "action %d: spend_auth_sig must be %d bytes", i, orchard.SpendAuthSigSize)
+		}
 		if len(a.Ciphertext) != NoteCiphertextBytes {
 			return errorsmod.Wrapf(ErrInvalidBundle, "action %d: ciphertext must be exactly %d bytes (v1 note), got %d",
 				i, NoteCiphertextBytes, len(a.Ciphertext))
+		}
+		if len(a.OutCiphertext) != privacy.OutCiphertextBytes {
+			return errorsmod.Wrapf(ErrInvalidBundle, "action %d: out_ciphertext must be exactly %d bytes, got %d",
+				i, privacy.OutCiphertextBytes, len(a.OutCiphertext))
 		}
 		// One anchor per bundle (audit 6 A-L3): a wallet that gave its
 		// dummies a different anchor from its real spends would show which
@@ -116,7 +129,11 @@ func (b *Bundle) ToOrchard() (*orchard.Bundle, error) {
 		if o.Cv, err = orchard.PointFromBytes(a.Cv); err != nil {
 			return nil, errorsmod.Wrapf(ErrInvalidBundle, "action %d cv: %v", i, err)
 		}
-		o.Ciphertext, o.Proof = a.Ciphertext, a.Proof
+		if o.Rk, err = orchard.PointFromBytes(a.Rk); err != nil || o.Rk.IsInfinity() {
+			return nil, errorsmod.Wrapf(ErrInvalidBundle, "action %d rk: invalid spend authorization key", i)
+		}
+		o.SpendAuthSig = a.SpendAuthSig
+		o.Ciphertext, o.OutCiphertext, o.Proof = a.Ciphertext, a.OutCiphertext, a.Proof
 	}
 	for i, bal := range b.Balances {
 		out.Balances[i] = orchard.Balance{Asset: privacy.AssetID(bal.Denom), Value: bal.Amount}

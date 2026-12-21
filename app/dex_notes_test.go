@@ -430,7 +430,7 @@ func TestDexAnmlPoolLiquidity(t *testing.T) {
 	require.NotNil(t, rest, "the withdrawal's change of shares")
 	pt := e.build(spend{denom: lp, inputs: []*wnote{rest}, valueOut: 0})
 	bobNK := ssDet("bob-nk", 0)
-	pt.plan.Actions[0].Out.PC = privacy.PC(privacy.OwnerPK(bobNK), ssDet("bob-rho", 0), ssDet("bob-rcm", 0))
+	pt.plan.Actions[0].Out.PC = privacy.PC(shieldedtest.TestOwnerPK(bobNK), ssDet("bob-rho", 0), ssDet("bob-rcm", 0))
 	require.Equal(t, rest.value, pt.plan.Actions[0].Out.Value, "every share to bob")
 	tb, err := pt.plan.Unproven()
 	require.NoError(t, err)

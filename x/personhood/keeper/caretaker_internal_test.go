@@ -312,10 +312,13 @@ func TestIdentityRootWindow(t *testing.T) {
 // sighash a membership statement binds.
 func feeStub() shieldedtypes.Bundle {
 	cv := orchard.PointBytes(orchard.ValueCommit(privacy.AssetID("uerth"), 1000, privacy.AssetID("uerth"), 0, privacy.U64(7)))
+	rk := orchard.PointBytes(orchard.GSpend)
 	b := shieldedtypes.Bundle{Balances: []shieldedtypes.ValueBalance{{Denom: "uerth", Amount: 1000}}, BindingSig: make([]byte, 96)}
 	for i := range uint64(2) {
 		b.Actions = append(b.Actions, shieldedtypes.Action{Anchor: make([]byte, 32),
-			Nullifier: privacy.FieldBytes(privacy.U64(i + 1)), Commitment: make([]byte, 32), Cv: cv, Proof: make([]byte, shieldedtypes.ProofBytes)})
+			Nullifier: privacy.FieldBytes(privacy.U64(i + 1)), Commitment: make([]byte, 32), Cv: cv, Rk: rk,
+			SpendAuthSig: make([]byte, orchard.SpendAuthSigSize), OutCiphertext: make([]byte, privacy.OutCiphertextBytes),
+			Proof: make([]byte, shieldedtypes.ProofBytes)})
 	}
 	return b
 }

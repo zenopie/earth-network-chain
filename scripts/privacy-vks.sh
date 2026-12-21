@@ -9,15 +9,11 @@
 # votes), stake (x/shieldedstaking's owner-locked stake notes) and vote (up
 # to two stake notes' vote on a proposal, without spending them) and move (a
 # handle or caretaker split passing to the same passport's next identity)
-# and claim (an ANML claim for a run of up to seven days, added by v1.4.0:
-# not in earth-2's launch genesis). With one missing from
-# genesis the msgs needing it are refused. This script compiles the circuits
+# and claim (an ANML claim for a run of up to seven days). With one missing
+# from genesis the msgs needing it are refused. This script compiles the circuits
 # from the mobile repo and writes each key everywhere the chain reads it:
 #
 #   networks/genesis/shielded-verifying-keys/<circuit>.vk.b64   launch genesis source
-#                       (a circuit changed since launch: the upgrade that
-#                       installs its key instead, app/upgrades/<name>/; see
-#                       current_dir below)
 #   config.yml  genesis.app_state.shielded.params.verifying_keys  dev chain
 #   x/shielded/testdata/action.vk                                 tests (raw)
 #   x/personhood/testdata/app/membership.vk                       tests (raw)
@@ -25,7 +21,6 @@
 #   x/shieldedstaking/testdata/vote.vk                            tests (raw)
 #   x/personhood/testdata/app/move.vk                             tests (raw)
 #   x/personhood/testdata/app/claim.vk                            tests (raw)
-#   app/upgrades/v1_4_0/claim.vk.b64                              the v1.4.0 upgrade
 #
 # and every passport register circuit in circuits/variants.json (one per DSC
 # key type, signature scheme and hash profile; PASSPORT_COVERAGE.md):
@@ -143,10 +138,7 @@ GEN="$CHAIN_DIR/networks/genesis/shielded-verifying-keys"
 # Where each circuit's current key lives: the genesis source. An upgrade
 # that replaces a key adds a case here naming its embedded directory.
 current_dir() {
-  case "$1" in
-    claim) echo "$CHAIN_DIR/app/upgrades/v1_4_0" ;;
-    *) echo "$GEN" ;;
-  esac
+  echo "$GEN"
 }
 raw_targets() {
   echo "action $CHAIN_DIR/x/shielded/testdata/action.vk"

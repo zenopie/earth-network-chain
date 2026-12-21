@@ -24,7 +24,9 @@ type orchardFixture struct {
 	MsgType string `json:"msg_type"`
 	ChainID string `json:"chain_id"`
 	Actions []struct {
-		Anchor, Nf, Cm, Cv, Ct string
+		Anchor, Nf, Cm, Cv, Rk, Ct string
+		SpendAuthSig               string `json:"spend_auth_sig"`
+		OutCt                      string `json:"out_ct"`
 	} `json:"actions"`
 	Balances []struct {
 		Asset string `json:"asset"`
@@ -89,13 +91,18 @@ func loadBundleDir(t testing.TB, name string) (*orchard.Bundle, fr.Element, []by
 		if err != nil {
 			t.Fatal(err)
 		}
+		rk, err := orchard.PointFromBytes(bhex(t, a.Rk))
+		if err != nil {
+			t.Fatal(err)
+		}
 		proof, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("action_%d", i), "proof"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		b.Actions = append(b.Actions, orchard.Action{
 			Anchor: fhex(t, a.Anchor), Nullifier: fhex(t, a.Nf), Commitment: fhex(t, a.Cm), Cv: cv,
-			Ciphertext: bhex(t, a.Ct), Proof: proof,
+			Rk: rk, SpendAuthSig: bhex(t, a.SpendAuthSig),
+			Ciphertext: bhex(t, a.Ct), OutCiphertext: bhex(t, a.OutCt), Proof: proof,
 		})
 	}
 	for _, x := range f.Balances {
@@ -220,7 +227,7 @@ func BenchmarkOrchardBundle(b *testing.B) {
 			v := verifier(vk)
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				sighash := orchard.Sighash("/earth.orchard.fixture", "earth-1",
+				sighash := orchard.Sighash("/earth.orchard.fixture", "earth-3",
 					orchard.TxFields{Memo: "orchard fixture", TimeoutHeight: 1_000_000, GasLimit: 3_000_000}, []*orchard.Bundle{bun})
 				if err := bun.Verify(sighash, orchard.CanonicalBase, v); err != nil {
 					b.Fatal(err)

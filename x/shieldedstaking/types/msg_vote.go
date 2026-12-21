@@ -10,6 +10,7 @@ import (
 	v1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
 
 	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
+	"github.com/earth-network/earth/zk/orchard"
 	"github.com/earth-network/earth/zk/privacy"
 )
 
@@ -105,8 +106,8 @@ func (m *MsgStakeVote) PrivateBundles() []*shieldedtypes.Bundle { return bundle(
 func (m *MsgStakeVote) PrivateFee() uint64                      { return shieldedtypes.FeeAfter(m, 0) }
 
 // SighashFields: proposal_id, Bytes(validator), Bytes(OptionsBytes(options)),
-// weight, vote_nullifiers[0..MaxVoteNotes-1], debt_root, then U64(vintage)
-// when non-zero.
+// weight, vote_nullifiers[0..MaxVoteNotes-1], debt_root, rk_x, rk_y, then
+// U64(vintage) when non-zero.
 func (m *MsgStakeVote) SighashFields(address.Codec) ([]fr.Element, error) {
 	if len(m.VoteNullifiers) != MaxVoteNotes {
 		return nil, errorsmod.Wrapf(ErrInvalidMsg, "a stake vote carries exactly %d vote nullifiers", MaxVoteNotes)
@@ -124,7 +125,18 @@ func (m *MsgStakeVote) SighashFields(address.Codec) ([]fr.Element, error) {
 	if err != nil {
 		return nil, err
 	}
-	return withVintage(append(out, root), m.Vintage), nil
+	if len(m.Rk) != shieldedtypes.CvBytes {
+		return nil, errorsmod.Wrapf(ErrInvalidMsg, "vote rk must be %d bytes", shieldedtypes.CvBytes)
+	}
+	rkX, err := field("vote rk_x", m.Rk[:32])
+	if err != nil {
+		return nil, err
+	}
+	rkY, err := field("vote rk_y", m.Rk[32:])
+	if err != nil {
+		return nil, err
+	}
+	return withVintage(append(out, root, rkX, rkY), m.Vintage), nil
 }
 
 // ValidateBasic: exactly MaxVoteNotes vote nullifiers, canonical, non-zero
@@ -148,6 +160,15 @@ func (m *MsgStakeVote) ValidateBasic() error {
 	}
 	if err := shieldedtypes.CheckProofLength(m.Proof); err != nil {
 		return errorsmod.Wrapf(ErrInvalidMsg, "vote proof: %v", err)
+	}
+	if len(m.Rk) != shieldedtypes.CvBytes {
+		return errorsmod.Wrapf(ErrInvalidMsg, "vote rk must be %d bytes", shieldedtypes.CvBytes)
+	}
+	if rk, err := orchard.PointFromBytes(m.Rk); err != nil || rk.IsInfinity() {
+		return errorsmod.Wrap(ErrInvalidMsg, "vote rk: invalid spend authorization key")
+	}
+	if len(m.SpendAuthSig) != orchard.SpendAuthSigSize {
+		return errorsmod.Wrapf(ErrInvalidMsg, "vote spend_auth_sig must be %d bytes", orchard.SpendAuthSigSize)
 	}
 	if _, err := field("debt_root", m.DebtRoot); err != nil {
 		return err
@@ -185,13 +206,13 @@ func CheckVoteNullifiers(vnfs [][]byte) error {
 // VotePublicInputs lays out the vote circuit's public inputs: note_root,
 // nf_root (the proposal's snapshot roots), debt_root (the msg's, checked to
 // be the current one), asset = AssetID of the vintage's derth/<validator>
-// denom, weight, proposal_id, vote_nullifiers[0..MaxVoteNotes-1], sighash.
-// Call after ValidateBasic.
+// denom, weight, proposal_id, vote_nullifiers[0..MaxVoteNotes-1], rk_x, rk_y,
+// sighash. Call after ValidateBasic.
 func (m *MsgStakeVote) VotePublicInputs(vc VintageCtx, noteRoot, nfRoot []byte, sighash fr.Element) [][]byte {
 	out := [][]byte{
 		noteRoot, nfRoot, m.DebtRoot, privacy.FieldBytes(privacy.AssetID(vc.Denom(m.Validator, m.Vintage))),
 		privacy.FieldBytes(privacy.U64(m.Weight)), privacy.FieldBytes(privacy.U64(m.ProposalId)),
 	}
 	out = append(out, m.VoteNullifiers...)
-	return append(out, privacy.FieldBytes(sighash))
+	return append(out, m.Rk[:32], m.Rk[32:], privacy.FieldBytes(sighash))
 }

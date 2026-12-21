@@ -37,6 +37,10 @@ var (
 	TagCvR = tag("earth.cv.r")
 	// TagBsig domain-separates the binding signature challenge.
 	TagBsig = tag("earth.bsig")
+	// TagSpendG domain-separates the spend-authorization base G_SPEND.
+	TagSpendG = tag("earth.spend.g")
+	// TagSasig domain-separates the spend-authorization signature challenge.
+	TagSasig = tag("earth.sasig")
 	// TagBundle domain-separates the bundle digest the sighash binds.
 	TagBundle = tag("earth.bundle")
 )
@@ -55,8 +59,33 @@ var R Point
 // RCounter is the counter HashToPoint settled on for R.
 var RCounter uint32
 
+// GSpend is the spend-authorization base: HashToPoint(TagSpendG, 0).
+// Every spend authorization key is ak = ask * GSpend, re-randomized per
+// action/proof as rk = ak + alpha * GSpend.
+var GSpend Point
+
+// GSpendCounter is the counter HashToPoint settled on for GSpend.
+var GSpendCounter uint32
+
 func init() {
 	R, RCounter = HashToPoint(TagCvR, fr.Element{})
+	GSpend, GSpendCounter = HashToPoint(TagSpendG, fr.Element{})
+}
+
+// SpendAuthKey derives ak = ask * GSpend.
+func SpendAuthKey(ask gfr.Element) Point { return Mul(GSpend, ask) }
+
+// RandomizeAK computes rk = ak + alpha * GSpend.
+func RandomizeAK(ak Point, alpha fr.Element) Point {
+	return Add(ak, Mul(GSpend, ScalarFromField(alpha)))
+}
+
+// RandomizeASK computes rsk = ask + alpha mod n.
+func RandomizeASK(ask gfr.Element, alpha fr.Element) gfr.Element {
+	a := ScalarFromField(alpha)
+	var out gfr.Element
+	out.Add(&ask, &a)
+	return out
 }
 
 func toFp(e fr.Element) gfp.Element {

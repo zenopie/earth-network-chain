@@ -64,6 +64,13 @@ func TestMsgSendValidateBasic(t *testing.T) {
 		"cv x >= p": func(m *types.MsgSend) {
 			m.Bundle.Actions[0].Cv = append(nonCanonical, m.Bundle.Actions[0].Cv[32:]...)
 		},
+		"rk off the curve":         func(m *types.MsgSend) { m.Bundle.Actions[0].Rk = offCurve },
+		"rk infinity":              func(m *types.MsgSend) { m.Bundle.Actions[0].Rk = make([]byte, 64) },
+		"rk short":                 func(m *types.MsgSend) { m.Bundle.Actions[0].Rk = m.Bundle.Actions[0].Rk[:63] },
+		"spend_auth_sig short":     func(m *types.MsgSend) { m.Bundle.Actions[0].SpendAuthSig = m.Bundle.Actions[0].SpendAuthSig[:95] },
+		"out_ciphertext short":     func(m *types.MsgSend) { m.Bundle.Actions[0].OutCiphertext = m.Bundle.Actions[0].OutCiphertext[:79] },
+		"out_ciphertext long":      func(m *types.MsgSend) { m.Bundle.Actions[0].OutCiphertext = make([]byte, 81) },
+		"out_ciphertext empty":     func(m *types.MsgSend) { m.Bundle.Actions[0].OutCiphertext = nil },
 		"huge ciphertext": func(m *types.MsgSend) { m.Bundle.Actions[0].Ciphertext = make([]byte, types.MaxCiphertextBytes+1) },
 		"ciphertext a byte short": func(m *types.MsgSend) {
 			m.Bundle.Actions[0].Ciphertext = m.Bundle.Actions[0].Ciphertext[:types.NoteCiphertextBytes-1]

@@ -47,32 +47,11 @@ type Upgrade struct {
 //	    StoreUpgrades: storetypes.StoreUpgrades{Added: []string{"newmodule"}},
 //	}
 //
-// earth-2 launched from a fresh genesis on v1.3.1; every earlier upgrade
-// belongs to the chains it replaced.
-// UpgradeV1_5_0 bundles the post-v1.4.0 security and protocol fixes: atomic
-// MsgDelegate execution in the private ante, proof identity binding in
-// SighashFields across x/personhood and x/assembly, revocation exclusion
-// hardening, auction POL buyback-and-burn, LP volume depth re-clamping,
-// snapshot supply preservation, and halt-emission accrual caps.
-const UpgradeV1_5_0 = "v1.5.0"
-
-// UpgradeV1_7_0 introduces the flat reflexive DEX swap fee (x/dex): one
-// universal swap fee per hop that starts at params.swap_fee (0.30%) and
-// compresses automatically once per UTC day toward params.min_swap_fee
-// (0.02%, 2 bps) as chain-wide DEX volume grows, while keeping wash-trading
-// Groundworks LP rewards strictly negative-EV across the curve. Adds
-// Query/SwapFee (also allowlisted for CosmWasm). Existing stored Params decode
-// nil/zero for the new fields and fall back to compiled-in defaults via
-// *OrDefault(), so no state migration is required.
-const UpgradeV1_7_0 = "v1.7.0"
-
-var Upgrades = []Upgrade{
-	{Name: UpgradeV1_4_0, CreateHandler: v1_4_0Handler},
-	{Name: UpgradeV1_5_0, CreateHandler: defaultUpgradeHandler},
-	{Name: UpgradeV1_6_0, CreateHandler: v1_6_0Handler},
-	{Name: UpgradeV1_7_0, CreateHandler: defaultUpgradeHandler},
-	{Name: UpgradeV1_8_0, CreateHandler: v1_8_0Handler},
-}
+// earth-3 launches from a fresh genesis with Orchard-grade viewing keys
+// (Grumpkin spend-authorization keys, outgoing viewing ciphertexts, and
+// per-tx payment disclosures), claim/wasm_vault baked into genesis, and zero
+// min_delegation; every earlier earth-2 upgrade belongs to the chain it replaced.
+var Upgrades = []Upgrade{}
 
 // setupUpgrades registers the upgrade handlers and, if the node is restarting
 // into a pending upgrade, installs the store loader that applies its

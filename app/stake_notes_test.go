@@ -7,6 +7,7 @@
 package app
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	sstypes "github.com/earth-network/earth/x/shieldedstaking/types"
 	"github.com/earth-network/earth/zk/debt"
 	"github.com/earth-network/earth/zk/merkle"
+	"github.com/earth-network/earth/zk/orchard"
 	"github.com/earth-network/earth/zk/privacy"
 )
 
@@ -53,7 +55,7 @@ func (e *stakeEnv) freshStake(denom string, amount uint64) *snote {
 }
 
 func (e *stakeEnv) spc(n *snote) fr.Element {
-	return privacy.StakePC(privacy.OwnerPK(e.w.nk), n.rho, n.rcm)
+	return privacy.StakePC(shieldedtest.TestOwnerPK(e.w.nk), n.rho, n.rcm)
 }
 
 func (e *stakeEnv) label(n *snote) fr.Element {
@@ -188,6 +190,7 @@ type stakePlan struct {
 	pad1    *snote
 	zeroOut *snote
 	debtW   *debt.Witness
+	alpha   fr.Element
 }
 
 func pad2[T any](xs []T, zero T) [2]T {
@@ -326,6 +329,10 @@ func (e *stakeEnv) stake(sp *stakePlan) *stakePlan {
 			p.CreditVoteWeight = c.out.amount - c.out.exposed
 		}
 	}
+	e.w.seq++
+	sp.alpha = ssDet("stake-alpha", e.w.seq)
+	ak := orchard.SpendAuthKey(shieldedtest.DetASK(e.w.nk))
+	p.Rk = orchard.PointBytes(orchard.RandomizeAK(ak, sp.alpha))
 	sp.proof = p
 	return sp
 }
@@ -380,7 +387,9 @@ func (e *stakeEnv) stakeWitness(msg sstypes.StakeMsg, sp *stakePlan, lanes sstyp
 		}
 		return tomlPath(sib)
 	}
-	fmt.Fprintf(&b, "nk = %s\n", tomlQ(e.w.nk))
+	ak := orchard.SpendAuthKey(shieldedtest.DetASK(e.w.nk))
+	akx, aky := orchard.XY(ak)
+	fmt.Fprintf(&b, "ak_x = %s\nak_y = %s\nalpha = %s\nnk = %s\n", tomlQ(akx), tomlQ(aky), tomlQ(sp.alpha), tomlQ(e.w.nk))
 	arr("in_amount", func(i int) string { return tomlU(ins[i].amount) })
 	arr("in_rho", func(i int) string { return tomlQ(ins[i].rho) })
 	arr("in_rcm", func(i int) string { return tomlQ(ins[i].rcm) })
@@ -422,7 +431,7 @@ func (e *stakeEnv) stakeWitness(msg sstypes.StakeMsg, sp *stakePlan, lanes sstyp
 		tomlU(crIn.amount), tomlQ(crIn.rho), tomlQ(crIn.rcm), tomlU(crPos), path(crIn), tomlQ(crOut.rho), tomlQ(crOut.rcm))
 	names := []string{"anchor", "asset", "nf_0", "nf_1", "cm_out", "v_in", "v_out", "clear_before", "debt_root",
 		"cr_asset", "cr_nf", "cr_cm", "cr_v_in", "cr_move_time",
-		"gw_0", "gw_1", "cr_gw", "gw_out", "w_out", "cr_gw_out", "cr_w_out", "p_key", "p_time", "p_ex", "sighash"}
+		"gw_0", "gw_1", "cr_gw", "gw_out", "w_out", "cr_gw_out", "cr_w_out", "p_key", "p_time", "p_ex", "rk_x", "rk_y", "sighash"}
 	ints := map[string]bool{"v_in": true, "v_out": true, "clear_before": true, "cr_v_in": true, "cr_move_time": true,
 		"w_out": true, "cr_w_out": true, "p_time": true, "p_ex": true}
 	for i, n := range names {
@@ -450,7 +459,13 @@ func (e *stakeEnv) proveStake(msg sstypes.StakeMsg, sp *stakePlan) {
 	e.t.Helper()
 	proof, err := e.tryProveStake(msg, sp)
 	require.NoError(e.t, err)
-	msg.StakeProofOf().Proof = proof
+	p := msg.StakeProofOf()
+	p.Proof = proof
+	sighash, err := shieldedtypes.Sighash(msg, ssChainID, ssTx, e.app.AuthKeeper.AddressCodec())
+	require.NoError(e.t, err)
+	rsk := orchard.RandomizeASK(shieldedtest.DetASK(e.w.nk), sp.alpha)
+	p.SpendAuthSig, err = orchard.SignSpendAuth(rsk, sighash, bytes.NewReader(make([]byte, 32)))
+	require.NoError(e.t, err)
 }
 
 // tryProveStake is proveStake returning the prover's error

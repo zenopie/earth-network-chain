@@ -14,6 +14,7 @@ import (
 	shieldedkeeper "github.com/earth-network/earth/x/shielded/keeper"
 	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
 	"github.com/earth-network/earth/x/shieldedstaking/types"
+	"github.com/earth-network/earth/zk/orchard"
 )
 
 // Private actions: what the x/shielded ante runs for this module's msgs
@@ -221,11 +222,19 @@ func (h ActionHandler) CheckPrivateAction(ctx context.Context, msg shieldedtypes
 	return prepared{sighash: sighash, lanes: lanes}, nil
 }
 
-// VerifyPrivateAction verifies the stake proof (a vote's vote proof, against
-// its proposal's snapshot roots) against the msg's sighash.
+// VerifyPrivateAction verifies the spend-authorization signature and the
+// stake proof (or a vote's vote proof, against its proposal's snapshot roots)
+// against the msg's sighash.
 func (h ActionHandler) VerifyPrivateAction(ctx context.Context, msg shieldedtypes.PrivateMsg, pr any) error {
 	if m, ok := msg.(*types.MsgStakeVote); ok {
 		p := pr.(preparedVote)
+		rk, err := orchard.PointFromBytes(m.Rk)
+		if err != nil {
+			return errorsmod.Wrap(shieldedtypes.ErrInvalidSpendAuthSig, err.Error())
+		}
+		if err := orchard.VerifySpendAuth(rk, p.sighash, m.SpendAuthSig); err != nil {
+			return errorsmod.Wrap(shieldedtypes.ErrInvalidSpendAuthSig, err.Error())
+		}
 		if err := h.k.shielded.VerifyCircuit(ctx, shieldedtypes.CircuitVote, m.Proof, m.VotePublicInputs(p.vc, p.noteRoot, p.nfRoot, p.sighash)); err != nil {
 			return errorsmod.Wrap(types.ErrInvalidStakeProof, err.Error())
 		}
@@ -234,6 +243,13 @@ func (h ActionHandler) VerifyPrivateAction(ctx context.Context, msg shieldedtype
 	sm := msg.(types.StakeMsg)
 	p := pr.(prepared)
 	sp := sm.StakeProofOf()
+	rk, err := orchard.PointFromBytes(sp.Rk)
+	if err != nil {
+		return errorsmod.Wrap(shieldedtypes.ErrInvalidSpendAuthSig, err.Error())
+	}
+	if err := orchard.VerifySpendAuth(rk, p.sighash, sp.SpendAuthSig); err != nil {
+		return errorsmod.Wrap(shieldedtypes.ErrInvalidSpendAuthSig, err.Error())
+	}
 	if err := h.k.shielded.VerifyCircuit(ctx, shieldedtypes.CircuitStake, sp.Proof, sp.PublicInputs(p.lanes, p.sighash)); err != nil {
 		return errorsmod.Wrap(types.ErrInvalidStakeProof, err.Error())
 	}

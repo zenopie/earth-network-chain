@@ -130,6 +130,7 @@ func (e *shieldedEnv) forgedPrivateTx(n int, proof []byte) []byte {
 	erthG := orchard.ValueBase(privacy.AssetID("uerth"))
 	var bsk gfr.Element
 	b := shieldedtypes.Bundle{Balances: []shieldedtypes.ValueBalance{{Denom: "uerth", Amount: fee}}}
+	rsks := make([]gfr.Element, n)
 	for i := 0; i < n; i++ {
 		var r gfr.Element
 		_, _ = r.SetRandom()
@@ -141,9 +142,11 @@ func (e *shieldedEnv) forgedPrivateTx(n int, proof []byte) []byte {
 		var nf, cm fr.Element
 		_, _ = nf.SetRandom()
 		_, _ = cm.SetRandom()
+		rsks[i] = orchard.ScalarU64(uint64(i + 1))
 		b.Actions = append(b.Actions, shieldedtypes.Action{Anchor: anchor, Nullifier: privacy.FieldBytes(nf),
-			Commitment: privacy.FieldBytes(cm), Cv: orchard.PointBytes(cv), Proof: proof,
-			Ciphertext: shieldedtest.NoteCT("forged/" + strconv.Itoa(i))})
+			Commitment: privacy.FieldBytes(cm), Cv: orchard.PointBytes(cv),
+			Rk: orchard.PointBytes(orchard.SpendAuthKey(rsks[i])), Proof: proof,
+			Ciphertext: shieldedtest.NoteCT("forged/" + strconv.Itoa(i)), OutCiphertext: make([]byte, privacy.OutCiphertextBytes)})
 	}
 	b.BindingSig = make([]byte, orchard.BindingSigSize)
 	m := &shieldedtypes.MsgSend{Bundle: b, Fee: fee}
@@ -152,6 +155,10 @@ func (e *shieldedEnv) forgedPrivateTx(n int, proof []byte) []byte {
 	require.NoError(e.t, err)
 	m.Bundle.BindingSig, err = orchard.SignBinding(bsk, sh, rand.Reader)
 	require.NoError(e.t, err)
+	for i := range m.Bundle.Actions {
+		m.Bundle.Actions[i].SpendAuthSig, err = orchard.SignSpendAuth(rsks[i], sh, rand.Reader)
+		require.NoError(e.t, err)
+	}
 	ob, err := m.Bundle.ToOrchard()
 	require.NoError(e.t, err)
 	require.NoError(e.t, ob.CheckBalance(sh, orchard.CanonicalBase), "the forged binding signature verifies")

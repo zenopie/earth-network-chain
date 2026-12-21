@@ -325,8 +325,6 @@ var (
 						// module, so every module it could reach has to have
 						// initialised first.
 						wasmtypes.ModuleName,
-		shieldedmoduletypes.WasmVaultModuleName,
-		shieldedmoduletypes.WasmPrivateCallerModuleName,
 						// this line is used by starport scaffolding # stargate/app/initGenesis
 					},
 				}),

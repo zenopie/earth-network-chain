@@ -394,7 +394,7 @@ func (w *wallet) fresh(denom string, value uint64) *wnote {
 	return &wnote{denom: denom, value: value, rho: ssDet("rho", w.seq), rcm: ssDet("rcm", w.seq)}
 }
 
-func (w *wallet) pc(n *wnote) fr.Element { return privacy.PC(privacy.OwnerPK(w.nk), n.rho, n.rcm) }
+func (w *wallet) pc(n *wnote) fr.Element { return privacy.PC(shieldedtest.TestOwnerPK(w.nk), n.rho, n.rcm) }
 
 func (w *wallet) cm(n *wnote) fr.Element {
 	return privacy.CM(privacy.AssetID(n.denom), n.value, w.pc(n))
@@ -661,14 +661,30 @@ func unproven(msg shieldedtypes.PrivateMsg) {
 	for _, b := range msg.PrivateBundles() {
 		for i := range b.Actions {
 			b.Actions[i].Proof = make([]byte, 14656)
+			if len(b.Actions[i].Rk) == 0 {
+				b.Actions[i].Rk = orchard.PointBytes(orchard.GSpend)
+			}
+			b.Actions[i].SpendAuthSig = make([]byte, orchard.SpendAuthSigSize)
+			if len(b.Actions[i].OutCiphertext) == 0 {
+				b.Actions[i].OutCiphertext = make([]byte, privacy.OutCiphertextBytes)
+			}
 		}
 		b.BindingSig = make([]byte, orchard.BindingSigSize)
 	}
 	if sm, ok := msg.(sstypes.StakeMsg); ok {
-		sm.StakeProofOf().Proof = make([]byte, 14656)
+		sp := sm.StakeProofOf()
+		sp.Proof = make([]byte, 14656)
+		if len(sp.Rk) == 0 {
+			sp.Rk = orchard.PointBytes(orchard.GSpend)
+		}
+		sp.SpendAuthSig = make([]byte, orchard.SpendAuthSigSize)
 	}
 	if m, ok := msg.(*sstypes.MsgStakeVote); ok {
 		m.Proof = make([]byte, 14656)
+		if len(m.Rk) == 0 {
+			m.Rk = orchard.PointBytes(orchard.GSpend)
+		}
+		m.SpendAuthSig = make([]byte, orchard.SpendAuthSigSize)
 	}
 }
 

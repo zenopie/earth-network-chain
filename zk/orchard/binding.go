@@ -93,3 +93,79 @@ func VerifyBinding(bvk Point, sighash fr.Element, sig []byte) error {
 	}
 	return nil
 }
+
+// ---- Spend-authorization signatures (RedDSA-style Schnorr over GSpend) ------
+
+// SpendAuthSigSize is the spend-authorization signature's length:
+// Rn.x || Rn.y || s, three 32-byte big-endian values.
+const SpendAuthSigSize = 96
+
+var (
+	ErrBadSpendAuthSig = errors.New("orchard: invalid spend authorization signature")
+	// ErrIdentityRk refuses a spend whose randomized verification key is
+	// infinity: its signature would be forgeable by anyone (rsk = 0).
+	ErrIdentityRk = errors.New("orchard: randomized spend authorization key is the identity")
+)
+
+func spendAuthChallenge(rn, rk Point, sighash fr.Element) gfr.Element {
+	rx, ry := XY(rn)
+	rkx, rky := XY(rk)
+	return ScalarFromField(privacy.H(TagSasig, rx, ry, rkx, rky, sighash))
+}
+
+// SignSpendAuth signs sighash with the randomized spend authorization secret
+// rsk = ask + alpha mod n, under base GSpend.
+func SignSpendAuth(rsk gfr.Element, sighash fr.Element, rnd io.Reader) ([]byte, error) {
+	if rsk.IsZero() {
+		return nil, ErrIdentityRk
+	}
+	var t [32]byte
+	if _, err := io.ReadFull(rnd, t[:]); err != nil {
+		return nil, err
+	}
+	h := sha512.New()
+	h.Write([]byte("earth.sasig.nonce"))
+	kb := rsk.Bytes()
+	sb := sighash.Bytes()
+	h.Write(kb[:])
+	h.Write(sb[:])
+	h.Write(t[:])
+	var k gfr.Element
+	k.SetBigInt(new(big.Int).SetBytes(h.Sum(nil)))
+	if k.IsZero() {
+		return nil, errors.New("orchard: zero spend-auth nonce")
+	}
+	rn := Mul(GSpend, k)
+	rk := Mul(GSpend, rsk)
+	e := spendAuthChallenge(rn, rk, sighash)
+	var s gfr.Element
+	s.Mul(&e, &rsk).Add(&s, &k)
+	out := PointBytes(rn)
+	sbz := s.Bytes()
+	return append(out, sbz[:]...), nil
+}
+
+// VerifySpendAuth checks a spend-authorization signature on sighash under rk.
+func VerifySpendAuth(rk Point, sighash fr.Element, sig []byte) error {
+	if len(sig) != SpendAuthSigSize {
+		return ErrBadSpendAuthSig
+	}
+	if !rk.IsOnCurve() || rk.IsInfinity() {
+		return ErrIdentityRk
+	}
+	rn, err := PointFromBytes(sig[:64])
+	if err != nil || rn.IsInfinity() {
+		return ErrBadSpendAuthSig
+	}
+	var s gfr.Element
+	if err := s.SetBytesCanonical(sig[64:]); err != nil {
+		return ErrBadSpendAuthSig
+	}
+	e := spendAuthChallenge(rn, rk, sighash)
+	lhs := Mul(GSpend, s)
+	rhs := Add(rn, Mul(rk, e))
+	if !lhs.Equal(&rhs) {
+		return ErrBadSpendAuthSig
+	}
+	return nil
+}

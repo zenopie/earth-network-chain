@@ -30,12 +30,16 @@ const txEnvelope = 1 << 10
 // x/shielded ceiling of orchard.MaxActions actions (genesis allows 16), each
 // at its maximum field sizes.
 func maxBundle(actions int) shieldedtypes.Bundle {
-	b := shieldedtypes.Bundle{BindingSig: make([]byte, 64),
+	b := shieldedtypes.Bundle{BindingSig: make([]byte, orchard.BindingSigSize),
 		Balances: []shieldedtypes.ValueBalance{{Denom: "uerth", Amount: ^uint64(0)}, {Denom: "uanml", Amount: ^uint64(0)}}}
 	for i := 0; i < actions; i++ {
 		b.Actions = append(b.Actions, shieldedtypes.Action{
-			Anchor: make([]byte, 32), Nullifier: make([]byte, 32), Commitment: make([]byte, 32), Cv: make([]byte, 32),
-			Ciphertext: make([]byte, shieldedtypes.MaxCiphertextBytes), Proof: make([]byte, shieldedtypes.ProofBytes),
+			Anchor: make([]byte, 32), Nullifier: make([]byte, 32), Commitment: make([]byte, 32),
+			Cv: make([]byte, shieldedtypes.CvBytes), Rk: make([]byte, shieldedtypes.CvBytes),
+			SpendAuthSig: make([]byte, orchard.SpendAuthSigSize),
+			Ciphertext:   make([]byte, shieldedtypes.MaxCiphertextBytes),
+			OutCiphertext: make([]byte, 80),
+			Proof:        make([]byte, shieldedtypes.ProofBytes),
 		})
 	}
 	return b

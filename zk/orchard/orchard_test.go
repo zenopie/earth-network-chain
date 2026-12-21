@@ -45,6 +45,12 @@ func TestNoirVectors(t *testing.T) {
 	wantXY(t, "R", R,
 		"0x07fc551d28471de4eb62cf956996e963f8a0877bb97afd963ad5f296973401ce",
 		"0x17bbea25d2f097a980174168aaffe0d61e97da2edeb3eec90c3a5e8a3b9328a4")
+	if GSpendCounter != 0 {
+		t.Fatalf("GSpend counter %d", GSpendCounter)
+	}
+	wantXY(t, "GSpend", GSpend,
+		"0x2b484d8b090a9daa84cd3ef668487e4da10a2c9554796636bf5a80e59436d031",
+		"0x0b11f4a0cb6acc0a44e19fc9bf178291011a67ac375bf1f6aae67a35d5fa90d0")
 	wantXY(t, "G_uerth", ValueBase(erth),
 		"0x16cbb75ad1d0a4a6d9237c82bdc3c63ec0fc5d5f3c847c8c4832836c091eae68",
 		"0x0cc11824c96520b6268b50038a557c8d213b15ddd3bb586f61ea0ef2747a0c5c")
@@ -155,6 +161,38 @@ func TestBindingSignature(t *testing.T) {
 	}
 }
 
+func TestSpendAuthSignature(t *testing.T) {
+	ask := ScalarFromField(randField(t))
+	ak := SpendAuthKey(ask)
+	alpha := randField(t)
+	rk := RandomizeAK(ak, alpha)
+	rsk := RandomizeASK(ask, alpha)
+	msg := randField(t)
+	sig, err := SignSpendAuth(rsk, msg, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifySpendAuth(rk, msg, sig); err != nil {
+		t.Fatalf("valid spend auth: %v", err)
+	}
+	one := privacy.U64(1)
+	other := msg
+	other.Add(&other, &one)
+	if VerifySpendAuth(rk, other, sig) == nil {
+		t.Fatal("other message accepted")
+	}
+	if VerifySpendAuth(ak, msg, sig) == nil {
+		t.Fatal("unrandomized ak accepted")
+	}
+	if VerifySpendAuth(Point{}, msg, sig) == nil {
+		t.Fatal("identity rk accepted")
+	}
+	var zero gfr.Element
+	if _, err := SignSpendAuth(zero, msg, rand.Reader); !errors.Is(err, ErrIdentityRk) {
+		t.Fatalf("zero rsk: %v", err)
+	}
+}
+
 // action is a plain action for the balance tests.
 type action struct {
 	sAsset fr.Element
@@ -170,23 +208,33 @@ func bundleOf(t *testing.T, as []action, bals []Balance) (*Bundle, []fr.Element)
 	for i, a := range as {
 		rcvs[i] = a.rcv
 		b.Actions = append(b.Actions, Action{
-			Anchor:     privacy.U64(1),
-			Nullifier:  privacy.U64(uint64(100 + i)),
-			Commitment: privacy.U64(uint64(200 + i)),
-			Cv:         ValueCommit(a.sAsset, a.sValue, a.oAsset, a.oValue, a.rcv),
-			Ciphertext: []byte{byte(i)},
+			Anchor:        privacy.U64(1),
+			Nullifier:     privacy.U64(uint64(100 + i)),
+			Commitment:    privacy.U64(uint64(200 + i)),
+			Cv:            ValueCommit(a.sAsset, a.sValue, a.oAsset, a.oValue, a.rcv),
+			Rk:            SpendAuthKey(ScalarU64(uint64(10 + i))),
+			SpendAuthSig:  make([]byte, SpendAuthSigSize),
+			Ciphertext:    []byte{byte(i)},
+			OutCiphertext: make([]byte, privacy.OutCiphertextBytes),
 		})
 	}
 	return b, rcvs
 }
 
 func sign(t *testing.T, b *Bundle, rcvs []fr.Element) fr.Element {
-	sighash := Sighash("/test", "earth-1", TxFields{}, []*Bundle{b})
+	sighash := Sighash("/test", "earth-3", TxFields{}, []*Bundle{b})
 	sig, err := SignBinding(BindingSigningKey(rcvs), sighash, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b.BindingSig = sig
+	for i := range b.Actions {
+		saSig, err := SignSpendAuth(ScalarU64(uint64(10+i)), sighash, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Actions[i].SpendAuthSig = saSig
+	}
 	return sighash
 }
 
@@ -309,7 +357,9 @@ func TestDigestBindsEverything(t *testing.T) {
 		func(c *Bundle) { c.Actions[0].Nullifier = privacy.U64(9) },
 		func(c *Bundle) { c.Actions[0].Commitment = privacy.U64(9) },
 		func(c *Bundle) { c.Actions[1].Cv = Add(c.Actions[1].Cv, R) },
+		func(c *Bundle) { c.Actions[1].Rk = Add(c.Actions[1].Rk, GSpend) },
 		func(c *Bundle) { c.Actions[1].Ciphertext = []byte{7} },
+		func(c *Bundle) { c.Actions[1].OutCiphertext = []byte{9} },
 		func(c *Bundle) { c.Actions[0], c.Actions[1] = c.Actions[1], c.Actions[0] },
 		func(c *Bundle) { c.Balances[0].Value = 3 },
 		func(c *Bundle) { c.Balances = nil },

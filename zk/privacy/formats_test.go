@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 )
 
 // Golden inputs: every byte fixed, so the vectors below pin both formats.
@@ -19,7 +21,11 @@ func goldenKeys() (ek, esk [32]byte, owner ShieldedAddress, n NotePlaintext) {
 	if err != nil {
 		panic(err)
 	}
-	owner = ShieldedAddress{OwnerPK: OwnerPK(U64(7)), EKPub: ekPub}
+	// Deterministic Grumpkin point: G_SPEND from circuits/privacy_core/src/value.nr.
+	var akX, akY fr.Element
+	akX.SetString("0x2b484d8b090a9daa84cd3ef668487e4da10a2c9554796636bf5a80e59436d031")
+	akY.SetString("0x0b11f4a0cb6acc0a44e19fc9bf178291011a67ac375bf1f6aae67a35d5fa90d0")
+	owner = ShieldedAddress{OwnerPK: OwnerPK(akX, akY, U64(7)), EKPub: ekPub}
 	n = NotePlaintext{AssetID: AssetID("uerth"), Value: 1_234_567, Rho: U64(11), Rcm: U64(13)}
 	copy(n.Memo[:], "golden memo")
 	return
@@ -27,9 +33,9 @@ func goldenKeys() (ek, esk [32]byte, owner ShieldedAddress, n NotePlaintext) {
 
 const (
 	goldenEKPub   = "07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c"
-	goldenAddress = "erthz1qy4m4lwe79wu4p4gs6vqrtdhcngph2phnll9x5t296jdd9m5z4p0gpar0j7pggynezm4thqmzr5xedpxxa9dz64g20kshh7qk2ux68rudaur8p"
-	goldenCM      = "0ad591ff4e6c10b942740693cc1cbbc471b5f6b11727f4d6252c9dcf47f59a0a"
-	goldenCT      = "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51ae3683366a28b0db80b20a9c90235b415c7e16c31a8338fd12d041aac85c3a56c2173a66046bec482b582fcfbcf49057b28fd406ae26700ffef383a1de0a2059a9cae640054df4a1945e4bf2b38e7af97b8ee62f4da48cdc145dfbc2f7708edac17b42a06c5048ef7971f7fe2dc7eb63dcc64ff592a8e7c344e0b539c6fdd1af43f0b6c741de6deb755e0d3dcce0a63c37ab0b016f6d707e41cf2e5f458ee1bcf7cdd19087661ba6d6bf670abae5881684f2a2c89ce02b0a4db"
+	goldenAddress = "erthz1qy4f25c7m4lp69rf6vhgzs0hnk0tm86st09429fv4gffu6lfua2fkpar0j7pggynezm4thqmzr5xedpxxa9dz64g20kshh7qk2ux68ru4lmhra"
+	goldenCM      = "174e4521b8484bcd5151bcb0473842f28e26b0e67c46cbf6a61df8ad0707ecf2"
+	goldenCT      = "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51ab519db1522ee36fd0f18ee01d8bb01f75e7dc8ea307d0049b7b5066ea92b97a931f2b2a28bfda7750c84d11675506736df86d9e3ac02a16454a4eea7d391d176fffd6ec86e47b7c6f8ce4db89bce1a642599002185f1dd9ebcf25dbe89663e280e6508fc402419b44d86236cdebd951318a2f827c616e68605264855ba3b8e8c220f8ff173a656d41a0cd4e33e547c7bd7bb9c83eb4e648174152c09ba8bb4161a428a4dbbab051fb54554bf8ebe1d109affb834e8ad3c0822"
 )
 
 func TestShieldedAddressGolden(t *testing.T) {
@@ -236,5 +242,110 @@ func TestBlindNoteCiphertextGolden(t *testing.T) {
 	}
 	if _, err := EncryptBlindNote(bn, [32]byte{}, esk); err == nil {
 		t.Error("encrypted to the zero point")
+	}
+}
+
+func TestViewingKeysAndPaymentDisclosure(t *testing.T) {
+	ek, esk, owner, n := goldenKeys()
+	var akX, akY fr.Element
+	akX.SetString("0x2b484d8b090a9daa84cd3ef668487e4da10a2c9554796636bf5a80e59436d031")
+	akY.SetString("0x0b11f4a0cb6acc0a44e19fc9bf178291011a67ac375bf1f6aae67a35d5fa90d0")
+	var ovk [32]byte
+	for i := range ovk {
+		ovk[i] = byte(0x80 + i)
+	}
+	fvk := FullViewingKey{AkX: akX, AkY: akY, NK: U64(7), EK: ek, OVK: ovk}
+	if fvk.OwnerPK() != owner.OwnerPK {
+		t.Fatal("fvk owner_pk mismatch")
+	}
+	addr, err := fvk.Address()
+	if err != nil || addr != owner {
+		t.Fatalf("fvk address: %v", err)
+	}
+	fvkStr := fvk.Encode()
+	if !strings.HasPrefix(fvkStr, "erthfvk1") {
+		t.Fatalf("fvk prefix: %s", fvkStr)
+	}
+	gotFVK, err := DecodeFullViewingKey(fvkStr)
+	if err != nil || gotFVK != fvk {
+		t.Fatalf("fvk round trip: %v", err)
+	}
+	// Off-curve ak in FVK is refused.
+	badFVK := fvk
+	badFVK.AkY = U64(1)
+	if _, err := DecodeFullViewingKey(badFVK.Encode()); err == nil {
+		t.Fatal("off-curve fvk accepted")
+	}
+
+	ivk := fvk.Incoming()
+	ivkStr := ivk.Encode()
+	if !strings.HasPrefix(ivkStr, "erthivk1") {
+		t.Fatalf("ivk prefix: %s", ivkStr)
+	}
+	gotIVK, err := DecodeIncomingViewingKey(ivkStr)
+	if err != nil || gotIVK != ivk {
+		t.Fatalf("ivk round trip: %v", err)
+	}
+	ivkAddr, err := gotIVK.Address()
+	if err != nil || ivkAddr != owner {
+		t.Fatalf("ivk address: %v", err)
+	}
+
+	ovkKey := fvk.Outgoing()
+	ovkStr := ovkKey.Encode()
+	if !strings.HasPrefix(ovkStr, "erthovk1") {
+		t.Fatalf("ovk prefix: %s", ovkStr)
+	}
+	gotOVK, err := DecodeOutgoingViewingKey(ovkStr)
+	if err != nil || gotOVK != ovkKey {
+		t.Fatalf("ovk round trip: %v", err)
+	}
+
+	// Outgoing ciphertext + DecryptNoteWithEsk + erthpay1... disclosure.
+	cm := n.CM(owner.OwnerPK)
+	ct, err := EncryptNote(n, cm, owner.EKPub, esk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cvBytes := make([]byte, 64)
+	cvBytes[0] = 0x11
+	outCt, err := EncryptOutCiphertext(ovk, owner.EKPub, esk, cm, cvBytes, ct[:32])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outCt) != OutCiphertextBytes || OutCiphertextBytes != 80 {
+		t.Fatalf("out_ct len %d", len(outCt))
+	}
+	recEKPub, recEsk, err := DecryptOutCiphertext(ovk, outCt, cm, cvBytes, ct[:32])
+	if err != nil || recEKPub != owner.EKPub || recEsk != esk {
+		t.Fatalf("decrypt out_ct: %v", err)
+	}
+	if _, _, err := DecryptOutCiphertext([32]byte{1}, outCt, cm, cvBytes, ct[:32]); err == nil {
+		t.Fatal("wrong ovk opened out_ct")
+	}
+	gotNote, err := DecryptNoteWithEsk(ct, cm, recEKPub, recEsk)
+	if err != nil || gotNote != n {
+		t.Fatalf("decrypt with esk: %v", err)
+	}
+	var badEsk [32]byte
+	badEsk[0] = 99
+	if _, err := DecryptNoteWithEsk(ct, cm, recEKPub, badEsk); err == nil {
+		t.Fatal("wrong esk accepted")
+	}
+
+	var txHash [32]byte
+	txHash[0], txHash[31] = 0xab, 0xcd
+	pd := PaymentDisclosure{TxHash: txHash, ActionIdx: 3, Recipient: owner, Esk: esk}
+	pdStr := pd.Encode()
+	if !strings.HasPrefix(pdStr, "erthpay1") {
+		t.Fatalf("pd prefix: %s", pdStr)
+	}
+	gotPD, err := DecodePaymentDisclosure(pdStr)
+	if err != nil || gotPD != pd {
+		t.Fatalf("pd round trip: %v", err)
+	}
+	disclosed, err := DecryptNoteWithEsk(ct, cm, gotPD.Recipient.EKPub, gotPD.Esk)
+	if err != nil || disclosed.CM(gotPD.Recipient.OwnerPK) != cm || disclosed != n {
+		t.Fatalf("payment disclosure verification failed: %v", err)
 	}
 }

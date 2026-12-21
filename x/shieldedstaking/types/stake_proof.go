@@ -7,13 +7,14 @@ import (
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 
 	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
+	"github.com/earth-network/earth/zk/orchard"
 	"github.com/earth-network/earth/zk/privacy"
 )
 
 // ---- the stake proof -------------------------------------------------------
 
 // StakeProofInputs is the stake circuit's public input count.
-const StakeProofInputs = 25
+const StakeProofInputs = 27
 
 var zero32 = make([]byte, 32)
 
@@ -56,6 +57,15 @@ type StakeLanes struct {
 func (p *StakeProof) ValidateBasic() error {
 	if err := shieldedtypes.CheckProofLength(p.Proof); err != nil {
 		return errorsmod.Wrapf(ErrInvalidMsg, "stake proof: %v", err)
+	}
+	if len(p.Rk) != shieldedtypes.CvBytes {
+		return errorsmod.Wrapf(ErrInvalidMsg, "stake rk must be %d bytes", shieldedtypes.CvBytes)
+	}
+	if rk, err := orchard.PointFromBytes(p.Rk); err != nil || rk.IsInfinity() {
+		return errorsmod.Wrap(ErrInvalidMsg, "stake rk: invalid spend authorization key")
+	}
+	if len(p.SpendAuthSig) != orchard.SpendAuthSigSize {
+		return errorsmod.Wrapf(ErrInvalidMsg, "stake spend_auth_sig must be %d bytes", orchard.SpendAuthSigSize)
 	}
 	for _, f := range []struct {
 		name string
@@ -213,13 +223,19 @@ func fieldOrZero(b []byte) fr.Element {
 // first: anchor, nf_0, nf_1, cm, Bytes(ct), credit_nf, credit_cm,
 // Bytes(credit_ct), clear_before, debt_root, gw_0, gw_1, credit_gw,
 // vote_tag, vote_weight, credit_vote_tag, credit_vote_weight, pending_key,
-// pending_time, pending_exposed (an absent ciphertext is Bytes of nothing).
+// pending_time, pending_exposed, rk_x, rk_y (an absent ciphertext is Bytes
+// of nothing).
 func (p *StakeProof) StakeFields() []fr.Element {
 	at := func(xs [][]byte, i int) []byte {
 		if i < len(xs) {
 			return xs[i]
 		}
 		return nil
+	}
+	var rkX, rkY fr.Element
+	if len(p.Rk) == shieldedtypes.CvBytes {
+		rkX = fieldOrZero(p.Rk[:32])
+		rkY = fieldOrZero(p.Rk[32:])
 	}
 	return []fr.Element{
 		fieldOrZero(p.Anchor), fieldOrZero(at(p.Nullifiers, 0)), fieldOrZero(at(p.Nullifiers, 1)),
@@ -229,13 +245,14 @@ func (p *StakeProof) StakeFields() []fr.Element {
 		fieldOrZero(at(p.GroundworksTags, 0)), fieldOrZero(at(p.GroundworksTags, 1)), fieldOrZero(p.CreditGroundworksTag),
 		fieldOrZero(p.VoteTag), privacy.U64(p.VoteWeight), fieldOrZero(p.CreditVoteTag), privacy.U64(p.CreditVoteWeight),
 		fieldOrZero(p.PendingKey), privacy.U64(p.PendingTime), privacy.U64(p.PendingExposed),
+		rkX, rkY,
 	}
 }
 
 // PublicInputs lays out the stake circuit's public inputs: anchor, asset,
 // nf_0, nf_1, cm_out, v_in, v_out, clear_before, debt_root, cr_asset, cr_nf,
 // cr_cm, cr_v_in, cr_move_time, gw_0, gw_1, cr_gw, gw_out, w_out, cr_gw_out,
-// cr_w_out, p_key, p_time, p_ex, sighash. Call after ValidateBasic.
+// cr_w_out, p_key, p_time, p_ex, rk_x, rk_y, sighash. Call after ValidateBasic.
 func (p *StakeProof) PublicInputs(l StakeLanes, sighash fr.Element) [][]byte {
 	u := func(v uint64) []byte { return privacy.FieldBytes(privacy.U64(v)) }
 	return [][]byte{
@@ -244,6 +261,6 @@ func (p *StakeProof) PublicInputs(l StakeLanes, sighash fr.Element) [][]byte {
 		privacy.FieldBytes(StakeAsset(l.CreditDenom)), p.CreditNullifier, p.CreditCommitment, u(l.CreditIn),
 		u(l.CreditMoveTime), p.GroundworksTags[0], p.GroundworksTags[1], p.CreditGroundworksTag,
 		p.VoteTag, u(p.VoteWeight), p.CreditVoteTag, u(p.CreditVoteWeight),
-		p.PendingKey, u(p.PendingTime), u(p.PendingExposed), privacy.FieldBytes(sighash),
+		p.PendingKey, u(p.PendingTime), u(p.PendingExposed), p.Rk[:32], p.Rk[32:], privacy.FieldBytes(sighash),
 	}
 }

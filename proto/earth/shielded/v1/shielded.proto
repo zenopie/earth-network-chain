@@ -9,8 +9,9 @@ option go_package = "github.com/earth-network/earth/x/shielded/types";
 
 // Action is one spend and one output of a shielded bundle (circuits/action),
 // either of which may be a dummy, and the proof of it. Public input order:
-// anchor, nullifier, commitment, cv_x, cv_y, sighash; the chain computes the
-// sighash from the enclosing msg (zk/orchard.Sighash), so it is not carried.
+// anchor, nullifier, commitment, cv_x, cv_y, rk_x, rk_y, sighash; the chain
+// computes the sighash from the enclosing msg (zk/orchard.Sighash), so it is
+// not carried.
 message Action {
   // anchor is the note-tree root the spend is proven against: 32 bytes, a
   // root recorded within root_window_seconds, the same for every action of
@@ -29,6 +30,19 @@ message Action {
   bytes ciphertext = 5;
   // proof is the bb v5.0.0 UltraHonk proof of the action circuit.
   bytes proof = 6;
+  // rk is the re-randomized spend authorization key on Grumpkin, x || y,
+  // 64 bytes (never infinity): rk = ak + alpha * G_SPEND. Bound by the
+  // sighash and proven in-circuit against the spent note's owner_pk.
+  bytes rk = 7;
+  // spend_auth_sig is the Grumpkin Schnorr signature over the msg's sighash
+  // under rk (Rn.x || Rn.y || s, 96 bytes), proving spend authority (ask)
+  // without exposing ask to viewing-key holders.
+  bytes spend_auth_sig = 8;
+  // out_ciphertext is the 80-byte ChaCha20-Poly1305 outgoing viewing
+  // ciphertext encrypting (recipient_ek_pub || esk) under the sender's ovk
+  // (random 80 bytes for dummy outputs), emitted for OVK/FVK recovery and
+  // bound by the sighash.
+  bytes out_ciphertext = 9;
 }
 
 // ValueBalance is value of one denom leaving the pool through a bundle: its

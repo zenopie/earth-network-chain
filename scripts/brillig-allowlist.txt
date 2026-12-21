@@ -17,8 +17,8 @@
 # count is pinned.
 #
 # site <TAB> count <TAB> circuits (comma-separated, or *) <TAB> justification
-action/src/main.nr:67	1	*	hash_to_point_hint(TAG_GEN, s_asset): point_at recomputes x = h3(tag, asset, ctr) in-circuit, ctr is a range-checked u32, y*y == x^3-17 and canonical y are asserted; a non-least ctr only unbalances the prover's own bundle
-action/src/main.nr:69	1	*	hash_to_point_hint(TAG_GEN, o_asset): as :67, for the output asset
+action/src/main.nr:71	1	*	hash_to_point_hint(TAG_GEN, s_asset): point_at recomputes x = h3(tag, asset, ctr) in-circuit, ctr is a range-checked u32, y*y == x^3-17 and canonical y are asserted; a non-least ctr only unbalances the prover's own bundle
+action/src/main.nr:73	1	*	hash_to_point_hint(TAG_GEN, o_asset): as :71, for the output asset
 noir-lang/sha256/v0.3.0/src/sha256.nr:167	8	*	build_msg_block_helper: every one of the 16 words is rebuilt from the message bytes and assert_eq'd (sha256.nr:170-189); upstream noir-lang/sha256#54, #61 (false positive)
 zac-williamson/sha1/v0.11/src/base4_decoding.nr:27	7	*	__split_into_base4_5bit_slices: slices index [Field; 1024] tables (range check) and the 70-bit reconstruction is assert_eq'd (:38), so the decomposition is unique
 zac-williamson/sha1/v0.11/src/base4_decoding.nr:50	7	*	as :27 (reconstruction asserted at :59)

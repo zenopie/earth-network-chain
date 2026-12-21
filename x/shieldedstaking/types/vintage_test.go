@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	allocationtypes "github.com/earth-network/earth/x/allocation/types"
+	"github.com/earth-network/earth/zk/orchard"
 	"github.com/earth-network/earth/zk/privacy"
 )
 
@@ -133,7 +134,8 @@ func TestVintageSighashCompat(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, len(g0)+1, len(g1))
 
-	v := &MsgStakeVote{Validator: a, VoteNullifiers: [][]byte{el32(1), el32(2)}, DebtRoot: z}
+	v := &MsgStakeVote{Validator: a, VoteNullifiers: [][]byte{el32(1), el32(2)}, DebtRoot: z,
+		Rk: orchard.PointBytes(orchard.GSpend), SpendAuthSig: make([]byte, orchard.SpendAuthSigSize)}
 	h0, err := v.SighashFields(nil)
 	require.NoError(t, err)
 	v.Vintage = 202701

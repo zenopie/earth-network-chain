@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ import (
 	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
 	sskeeper "github.com/earth-network/earth/x/shieldedstaking/keeper"
 	sstypes "github.com/earth-network/earth/x/shieldedstaking/types"
+	"github.com/earth-network/earth/zk/orchard"
 	"github.com/earth-network/earth/zk/privacy"
 )
 
@@ -649,7 +651,8 @@ func TestTransparentStakingBlocked(t *testing.T) {
 		&sstypes.MsgUndelegate{Bundle: tr("u", "", 0, ssFee), Validator: valoper, Amount: 1, Stake: st,
 			Pc: pc, Ciphertext: shieldedtest.BlindCT("u")},
 		&sstypes.MsgStakeVote{Bundle: tr("v", "", 0, ssFee), ProposalId: 1, Validator: valoper, Options: opts,
-			Weight: 1, Proof: make([]byte, shieldedtypes.ProofBytes), VoteNullifiers: [][]byte{pc, privacy.FieldBytes(ssDet("pad", 0))}, DebtRoot: z},
+			Weight: 1, Proof: make([]byte, shieldedtypes.ProofBytes), VoteNullifiers: [][]byte{pc, privacy.FieldBytes(ssDet("pad", 0))}, DebtRoot: z,
+			Rk: orchard.PointBytes(orchard.GSpend), SpendAuthSig: make([]byte, orchard.SpendAuthSigSize)},
 	} {
 		h := e.app.MsgServiceRouter().Handler(m)
 		require.NotNil(t, h, "%T", m)
@@ -754,10 +757,10 @@ func TestStakeVoteTally(t *testing.T) {
 	sv, _, vp = e.stakeVoteMsg(n6, prop, v1.NewNonSplitVoteOption(v1.OptionNo), 0, false)
 	_, err = e.tryProveVote(sv, vp)
 	requireRefused(t, err)
-	// ...and a vote whose proof does not verify is refused.
+	// ...and a vote whose signature/proof does not verify is refused.
 	unproven(sv)
 	res := e.checkTx(e.privateTx(sv))
-	require.Equal(t, shieldedtypes.ErrInvalidBindingSig.ABCICode(), res.Code, res.Log)
+	require.Equal(t, shieldedtypes.ErrInvalidSpendAuthSig.ABCICode(), res.Code, res.Log)
 
 	// --- votes. Transparent: vA No, vB Yes, the third party Abstain.
 	voteTx := func(key *secp256k1.PrivKey, opt v1.VoteOption) {
@@ -810,14 +813,14 @@ func TestStakeVoteTally(t *testing.T) {
 	// n3 Yes; n4 Yes; n2 and n5 do not vote (vB inherits them).
 	// One sighash binds the vote proof and the fee bundle: n3's vote with
 	// another vote's (valid) fee bundle verifies no binding signature.
-	sa, pa, _ := e.stakeVoteMsg(n3, prop, v1.NewNonSplitVoteOption(v1.OptionYes), 0, true)
+	sa, pa, vpa := e.stakeVoteMsg(n3, prop, v1.NewNonSplitVoteOption(v1.OptionYes), 0, true)
 	sb, _, _ := e.stakeVoteMsg(n2, prop, v1.NewNonSplitVoteOption(v1.OptionNo), 0, true)
 	spliced := *sa
 	spliced.Bundle = sb.Bundle
 	res = e.checkTx(e.privateTx(&spliced))
-	require.Equal(t, shieldedtypes.ErrInvalidBindingSig.ABCICode(), res.Code, res.Log)
+	require.Equal(t, shieldedtypes.ErrInvalidSpendAuthSig.ABCICode(), res.Code, res.Log)
 	// Nor does n3's vote proof verify for another weight (with a bundle
-	// proven for the changed sighash).
+	// proven and spend_auth_sig signed for the changed sighash).
 	heavier := *sa
 	heavier.Weight = sstypes.RoundVoteWeight(sa.Weight - 1)
 	// A weight with more than three significant digits is refused outright.
@@ -828,6 +831,11 @@ func TestStakeVoteTally(t *testing.T) {
 	hp := e.feeOnly()
 	heavier.Bundle = hp.b
 	e.prove(&heavier, hp)
+	hsh, err := shieldedtypes.Sighash(&heavier, ssChainID, ssTx, e.app.AuthKeeper.AddressCodec())
+	require.NoError(t, err)
+	hrsk := orchard.RandomizeASK(shieldedtest.DetASK(e.w.nk), vpa.alpha)
+	heavier.SpendAuthSig, err = orchard.SignSpendAuth(hrsk, hsh, bytes.NewReader(make([]byte, 32)))
+	require.NoError(t, err)
 	res = e.checkTx(e.privateTx(&heavier))
 	require.Equal(t, sstypes.ErrInvalidStakeProof.ABCICode(), res.Code, res.Log)
 	fb0 := e.run(e.privateTx(sa))
@@ -1436,7 +1444,7 @@ func TestStakeNotesOwnerLocked(t *testing.T) {
 	dn := e.delegate(vB, uint64(1_000*ssErth))
 	v := e.valoper(vB)
 	asset := privacy.AssetID(dn.denom)
-	other := privacy.OwnerPK(ssDet("nk", 99))
+	other := shieldedtest.TestOwnerPK(ssDet("nk", 99))
 
 	restake := func(out *snote) (*sstypes.MsgRestake, *pendingBundle, *stakePlan) {
 		p := e.feeOnly()
@@ -1455,8 +1463,9 @@ func TestStakeNotesOwnerLocked(t *testing.T) {
 	requireRefused(t, err)
 
 	// An honest restake, and the same proof with its output swapped for
-	// another owner's (fee bundle re-proven over the forged msg): the stake
-	// proof no longer verifies.
+	// another owner's (fee bundle re-proven over the forged msg): first
+	// refused for stale spend_auth_sig, then (after re-signing spend_auth_sig)
+	// the stake proof itself no longer verifies.
 	honest, hp, hsp := restake(a)
 	e.prove(honest, hp)
 	e.proveStake(honest, hsp)
@@ -1466,6 +1475,13 @@ func TestStakeNotesOwnerLocked(t *testing.T) {
 	forged.Bundle = fb.b
 	e.prove(&forged, fb)
 	res := e.checkTx(e.privateTx(&forged))
+	require.Equal(t, shieldedtypes.ErrInvalidSpendAuthSig.ABCICode(), res.Code, res.Log)
+	fsh, err := shieldedtypes.Sighash(&forged, ssChainID, ssTx, e.app.AuthKeeper.AddressCodec())
+	require.NoError(t, err)
+	frsk := orchard.RandomizeASK(shieldedtest.DetASK(e.w.nk), hsp.alpha)
+	forged.Stake.SpendAuthSig, err = orchard.SignSpendAuth(frsk, fsh, bytes.NewReader(make([]byte, 32)))
+	require.NoError(t, err)
+	res = e.checkTx(e.privateTx(&forged))
 	require.Equal(t, sstypes.ErrInvalidStakeProof.ABCICode(), res.Code, res.Log)
 	r := e.run(e.privateTx(honest))
 	require.Equal(t, uint32(0), r.Code, r.Log)

@@ -84,8 +84,9 @@ func U64(v uint64) fr.Element {
 // IDC is the identity commitment H(TAG_ID, id_secret).
 func IDC(idSecret fr.Element) fr.Element { return H(TagID, idSecret) }
 
-// OwnerPK is H(TAG_OWNER, nk).
-func OwnerPK(nk fr.Element) fr.Element { return H(TagOwner, nk) }
+// OwnerPK is H(TAG_OWNER, ak_x, ak_y, nk), binding both the spend
+// authorization public key ak = ask * G_SPEND and the nullifier key nk.
+func OwnerPK(akX, akY, nk fr.Element) fr.Element { return H(TagOwner, akX, akY, nk) }
 
 // IdentityLeaf is H(TAG_LEAF, idc, dsc_key, country, activated_at,
 // predecessor_at), computed by the chain. country is CountryField of the

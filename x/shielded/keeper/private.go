@@ -184,6 +184,9 @@ func (k Keeper) VerifyPrivateMsg(ctx context.Context, p PreparedPrivateMsg) erro
 		if err := b.CheckBalance(p.Sighash, orchard.CanonicalBase); err != nil {
 			return errorsmod.Wrapf(types.ErrInvalidBindingSig, "bundle %d: %v", i, err)
 		}
+		if err := b.CheckSpendAuths(p.Sighash); err != nil {
+			return errorsmod.Wrapf(types.ErrInvalidSpendAuthSig, "bundle %d: %v", i, err)
+		}
 	}
 	verify := func(proof []byte, in [][]byte) (bool, error) { return k.verifyProof(ctx, vk, proof, in) }
 	if sdk.UnwrapSDKContext(ctx).IsCheckTx() {

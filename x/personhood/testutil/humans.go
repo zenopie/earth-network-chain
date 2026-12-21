@@ -92,7 +92,7 @@ func (r Registration) ErthPC() fr.Element { return r.note("erth", "uerth", 0).PC
 // ShieldedAddress is a human's wallet address (its handle resolves to it):
 // the wallet's owner key and a fixed stand-in encryption key.
 func ShieldedAddress(human string) privacy.ShieldedAddress {
-	a := privacy.ShieldedAddress{OwnerPK: privacy.OwnerPK(WalletNK(human))}
+	a := privacy.ShieldedAddress{OwnerPK: shieldedtest.TestOwnerPK(WalletNK(human))}
 	copy(a.EKPub[:], privacy.FieldBytes(Det("ek/"+human, 0)))
 	return a
 }

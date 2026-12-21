@@ -19,6 +19,7 @@ import (
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 
 	personhoodtypes "github.com/earth-network/earth/x/personhood/types"
+	shieldedtest "github.com/earth-network/earth/x/shielded/testutil"
 	"github.com/earth-network/earth/zk/merkle"
 	"github.com/earth-network/earth/zk/privacy"
 )
@@ -79,7 +80,7 @@ type Note struct {
 	Rho, Rcm fr.Element
 }
 
-func (n Note) PC() fr.Element { return privacy.PC(privacy.OwnerPK(n.NK), n.Rho, n.Rcm) }
+func (n Note) PC() fr.Element { return privacy.PC(shieldedtest.TestOwnerPK(n.NK), n.Rho, n.Rcm) }
 func (n Note) CM() fr.Element { return privacy.CM(privacy.AssetID(n.Denom), n.Value, n.PC()) }
 
 // Move is one move proof's witness and public inputs (circuits/move): the

@@ -32,6 +32,7 @@ import (
 	shieldedtest "github.com/earth-network/earth/x/shielded/testutil"
 	sskeeper "github.com/earth-network/earth/x/shieldedstaking/keeper"
 	sstypes "github.com/earth-network/earth/x/shieldedstaking/types"
+	"github.com/earth-network/earth/zk/orchard"
 	"github.com/earth-network/earth/zk/privacy"
 )
 
@@ -724,7 +725,7 @@ func TestVintageStakeVotes(t *testing.T) {
 		m := &sstypes.MsgStakeVote{ProposalId: pid, Validator: e.valoper(vB), Weight: 1_000,
 			Options:        []*v1.WeightedVoteOption{{Option: v1.OptionYes, Weight: "1.000000000000000000"}},
 			VoteNullifiers: [][]byte{privacy.FieldBytes(ssDet("vnf/"+label, 0)), privacy.FieldBytes(ssDet("vnf/"+label, 1))},
-			Vintage:        vintage}
+			Vintage:        vintage, Rk: orchard.PointBytes(orchard.GSpend), SpendAuthSig: make([]byte, orchard.SpendAuthSigSize)}
 		root, _, err := e.app.ShieldedStakingKeeper.DebtRoot(e.ctx())
 		require.NoError(t, err)
 		m.DebtRoot = root

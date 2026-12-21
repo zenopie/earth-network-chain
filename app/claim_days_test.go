@@ -2,13 +2,10 @@ package app
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"cosmossdk.io/collections"
-	upgradetypes "cosmossdk.io/x/upgrade/types"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/stretchr/testify/require"
 
@@ -170,28 +167,4 @@ func TestClaimAnmlDays(t *testing.T) {
 	require.Zero(t, e.claimsOn(phDay0+2))
 	require.Equal(t, 1, e.claimsOn(phDay0+8))
 	require.NoError(t, e.app.ShieldedKeeper.AssertInvariants(e.ctx()))
-}
-
-// The v1.4.0 handler installs the claim key and sets the claim floor to the
-// day before it ran: the oldest day whose nullifiers the two-day prune kept.
-func TestUpgradeV1_4_0(t *testing.T) {
-	e := initShieldedEnv(t)
-	params, err := e.app.ShieldedKeeper.Params.Get(e.ctx())
-	require.NoError(t, err)
-	delete(params.VerifyingKeys, shieldedtypes.CircuitClaim)
-	require.NoError(t, e.app.ShieldedKeeper.Params.Set(e.ctx(), params))
-
-	ctx := e.ctx()
-	_, err = v1_4_0Handler(e.app)(ctx, upgradetypes.Plan{Name: UpgradeV1_4_0}, e.app.ModuleManager.GetVersionMap())
-	require.NoError(t, err)
-
-	params, err = e.app.ShieldedKeeper.Params.Get(e.ctx())
-	require.NoError(t, err)
-	// The embedded key is the one the real-proof tests verify against.
-	want, err := os.ReadFile(filepath.Join("..", "x", "personhood", "testdata", "app", "claim.vk"))
-	require.NoError(t, err)
-	require.Equal(t, want, params.VerifyingKeys[shieldedtypes.CircuitClaim])
-	floor, err := e.app.PersonhoodKeeper.ClaimFloorDay.Get(e.ctx())
-	require.NoError(t, err)
-	require.Equal(t, uint64(e.ctx().BlockTime().Unix()/personhoodtypes.SecondsPerDay-1), floor)
 }
