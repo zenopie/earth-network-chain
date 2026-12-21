@@ -340,7 +340,7 @@
             "unordered": false
           },
           "signatures": [
-            "LRNX4CHDGogOsiF/E6cL1qIuZ4WYlb9FtA3SFtA7OmgvXW9A6wDeIPokM913YyaFCJip11rhiK0Xf+ttL3H20Q=="
+            "/jY4giJl36Wop/yEp+DTCAEja0QnqKNlWsr1LF//f+lZyUjziaQKunuysJJ75lQp53zBM8DORzdWZ8LJBnmkYw=="
           ]
         }
       ]
@@ -2334,6 +2334,6 @@
       }
     }
   },
-  "genesis_time": "2026-11-27T05:00:00Z",
+  "genesis_time": "2026-12-21T16:30:00Z",
   "initial_height": 1
 }
