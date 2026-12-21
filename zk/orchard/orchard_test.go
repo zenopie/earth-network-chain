@@ -191,6 +191,33 @@ func TestSpendAuthSignature(t *testing.T) {
 	if _, err := SignSpendAuth(zero, msg, rand.Reader); !errors.Is(err, ErrIdentityRk) {
 		t.Fatalf("zero rsk: %v", err)
 	}
+	// Off-curve rk, non-canonical s >= n, infinite/off-curve/negated Rn, and negated rk must all fail.
+	offCurve := rk
+	offCurve.Y.SetUint64(1)
+	if err := VerifySpendAuth(offCurve, msg, sig); !errors.Is(err, ErrIdentityRk) {
+		t.Fatalf("off-curve rk accepted: %v", err)
+	}
+	if VerifySpendAuth(Neg(rk), msg, sig) == nil {
+		t.Fatal("negated rk accepted")
+	}
+	for name, bad := range map[string][]byte{
+		"empty":     nil,
+		"short":     sig[:95],
+		"long":      append(append([]byte(nil), sig...), 0),
+		"rn inf":    append(make([]byte, 64), sig[64:]...),
+		"rn off":    func() []byte { c := append([]byte(nil), sig...); c[63] ^= 1; return c }(),
+		"s >= n":    func() []byte { c := append([]byte(nil), sig...); copy(c[64:], gfr.Modulus().FillBytes(make([]byte, 32))); return c }(),
+		"s flipped": func() []byte { c := append([]byte(nil), sig...); c[95] ^= 1; return c }(),
+	} {
+		if VerifySpendAuth(rk, msg, bad) == nil {
+			t.Fatalf("spend auth %s accepted", name)
+		}
+	}
+	rn, _ := PointFromBytes(sig[:64])
+	negRn := append(PointBytes(Neg(rn)), sig[64:]...)
+	if VerifySpendAuth(rk, msg, negRn) == nil {
+		t.Fatal("negated Rn accepted")
+	}
 }
 
 // action is a plain action for the balance tests.

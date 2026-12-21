@@ -479,6 +479,35 @@ func TestWasmVaultSecurityGuards(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, seenInSub, "WasmMsg submessage must strip parent vault_deposit to prevent reentrancy spoofing")
 
+	// CosmosMsg::Any submessage (e.g. wrapping /cosmwasm.wasm.v1.MsgExecuteContract)
+	// must ALSO strip vault_deposit before reaching inner messenger.
+	seenInSub = depCoins
+	_, _, _, err = spyWrap.DispatchMsg(framedCtx, contractA, "", wasmvmtypes.CosmosMsg{
+		Any: &wasmvmtypes.AnyMsg{
+			TypeURL: "/cosmwasm.wasm.v1.MsgExecuteContract",
+			Value:   []byte(`{}`),
+		},
+	})
+	require.NoError(t, err)
+	require.Empty(t, seenInSub, "Any submessage must strip parent vault_deposit to prevent reentrancy spoofing")
+
+	// WithoutAuthorization strips private-ante authorization before contract execution.
+	dummyExec := &shieldedtypes.MsgExecuteContractPrivate{
+		Bundle:       stubFeeBundle(1),
+		Contract:     e.bech(contractA),
+		Msg:          []byte(`{"ping":{}}`),
+		WasmGasLimit: 100_000,
+		Fee:          1000,
+	}
+	dummyExec.Bundle.Balances = []shieldedtypes.ValueBalance{{Denom: "uerth", Amount: 1000}}
+	authCtx, err := shieldedkeeper.AuthorizeMsg(e.ctx(), dummyExec, [][]uint64{{0, 1}})
+	require.NoError(t, err)
+	_, err = shieldedkeeper.AuthorizedPositions(authCtx, dummyExec)
+	require.NoError(t, err)
+	strippedCtx := shieldedkeeper.WithoutAuthorization(authCtx)
+	_, err = shieldedkeeper.AuthorizedPositions(strippedCtx, dummyExec)
+	require.ErrorIs(t, err, shieldedtypes.ErrUnauthorized)
+
 	// 6. ValidateBasic checks on MsgExecuteContractPrivate.
 	base := &shieldedtypes.MsgExecuteContractPrivate{
 		Bundle:       stubFeeBundle(1),

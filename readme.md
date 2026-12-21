@@ -340,10 +340,10 @@ Groundworks-stream weights are kept in sync with live stake, no re-vote needed: 
 operator's self-bond through the staking hooks (`x/allocation/keeper/hooks.go`), and each
 validator's stake note votes through `x/shieldedstaking`, which files them as one weighted
 voter (`x/allocation/keeper/external_voters.go`; [ORCHARD_DESIGN.md](ORCHARD_DESIGN.md) §8.6, §9).
-A stake note votes in place: a stake msg (delegate, restake, undelegate, redelegate) that
+A stake note votes in place: a stake msg (delegate, restake, undelegate, redelegate, check-in) that
 carries a `groundworks_split` stores a vote under its output note's Groundworks tag, and any
-later spend of that note cancels it. Votes are leased (`groundworks_lease_seconds`, a year
-by default); a stake tx that carries the split again renews it.
+later spend of that note cancels it. A stake note's vote lives with its stake vintage (no
+separate lease); checking the note into a new vintage carries the vote forward.
 Caretaker splits are cast privately with `x/personhood`'s `MsgSetCaretaker` under a
 caretaker nullifier, and cleared when the registration's lease lapses.
 
@@ -431,7 +431,7 @@ voting come to the same arithmetic.
 ```
 # an operator votes 100% of its self-bond weight to volume-weighted LP rewards
 earthd tx allocation set-allocations groundworks --percentages '{"option_id":1,"percent":100}' \
-  --from validator --keyring-backend test --chain-id earth-2 --gas auto --gas-adjustment 1.5 -y
+  --from validator --keyring-backend test --chain-id earth-3 --gas auto --gas-adjustment 1.5 -y
 earthd q allocation option groundworks 1
 ```
 
@@ -464,8 +464,7 @@ hash profile) live in `earth-network-mobile/circuits`.
   vote, and draws down the registration-reward pool.
 
 **Messages**: `MsgRegister` (naming a referrer by `affiliate_handle`),
-`MsgClaimAnmlDays` (every unclaimed day up to a week, ending today, with one claim proof;
-v1.4.0 retired the one-day `MsgClaimAnml`),
+`MsgClaimAnmlDays` (every unclaimed day up to a week, ending today, with one claim proof),
 `MsgSetCaretaker` and the handle msgs are private msgs that wallets build; there are no CLI
 commands for them. **Queries** (`earthd q personhood ...`): `registration [passport-nullifier-hex]`,
 `registration-count`, `identity-tree`, `identity-leaves`, `caretaker-voter-count`,
@@ -489,19 +488,30 @@ deployers. `code_upload_access` and `instantiate_default_permission` are both
 if either is tightened without the change being deliberate.
 
 Contracts get the standard CosmWasm vocabulary (bank, staking, distribution,
-gov, IBC, wasm-to-wasm) plus two doors into this chain specifically:
+gov, IBC, wasm-to-wasm) plus Earth-native extensions:
 
 - **Messages.** A contract sends any module's `Msg` as `CosmosMsg::Any`, routed
   through the same `MsgServiceRouter` a transaction uses — a swap on the dex, for
   example — with the module's own validation applying unchanged. There is nothing
   a contract can send that its sender could not have sent themselves. Private msgs
-  (anything carrying a bundle or a proof: ClaimAnml, caretaker splits, private
-  staking) pass only the private ante, so a contract cannot send them.
-- **Queries.** An allowlist, in `wasmAcceptedQueries` (`app/wasm.go`): aggregate
-  personhood counts and handles (there is no "is this address a human" query —
-  nothing on chain links an address to a registration), the shielded pool's tree,
-  roots and nullifiers, a validator's live staking rate, pool reserves, allocation
-  options and voter splits.
+  (anything carrying a bundle or a proof) pass only the private ante, so a contract
+  cannot forge them.
+- **Shielded contract vaults (`MsgExecuteContractPrivate` & `CosmosMsg::Custom`).**
+  Users invoke contracts anonymously from shielded notes via
+  `MsgExecuteContractPrivate`; released funds are escrowed in `wasm_vault` and
+  refunded atomically to `refund_pc` if execution reverts on-chain. Contracts
+  manage their escrowed balances with `mint_shielded_note`, `transfer_vault`,
+  `burn_vault`, `swap_vault`, and `deposit_to_vault` without ever unshielding
+  shielded-only assets (`uanml`).
+- **Custom queries (`QueryRequest::Custom`).** Caller-isolated ZK
+  proof-of-personhood verification (`verify_membership`, scoped to the calling
+  contract) and vault queries (`vault_deposit`, `vault_balance`, `vault_balances`,
+  `private_caller`).
+- **gRPC / Stargate queries.** An allowlist, in `wasmAcceptedQueries` (`app/wasm.go`):
+  aggregate personhood counts and handles (there is no "is this address a human"
+  query — nothing on chain links an address to a registration), the shielded pool's
+  tree, roots, nullifiers and vault balances, a validator's live staking rate, pool
+  reserves, swap fee, allocation options and voter splits.
 
 The allowlist is short on purpose: a contract reading a protobuf response is
 frozen to that response's wire shape, so every path on it is a compatibility
@@ -578,7 +588,7 @@ regenerate what a change actually invalidated.
 
 | | |
 | --- | --- |
-| `make privacy-vks-check` | fail unless every committed action, membership, stake, vote and passport register key equals what the circuits produce |
+| `make privacy-vks-check` | fail unless every committed action, membership, stake, vote, move, claim and passport register key equals what the circuits produce |
 | `scripts/privacy-vks.sh` (`make privacy-vks`) | after a circuit change: write those keys to genesis sources, `config.yml` and test copies; then `make genesis` |
 | `scripts/shielded-fixtures.sh` | action proofs for x/shielded's scenario and app tests (`x/shielded/testdata/proofs`) |
 | `scripts/staking-fixtures.sh` | action, stake and vote proofs for the private staking app tests (`x/shieldedstaking/testdata/proofs`) |
@@ -615,9 +625,7 @@ Operational guides stay next to the code:
 | [trust-store-runbook](https://docs.erth.network) | revoking or adding passport certificates |
 | [launch-checklist](https://docs.erth.network) | what still stands between here and a launch |
 | [networks/genesis/README.md](networks/genesis/README.md) | how the genesis is built |
-| [ORCHARD_DESIGN.md](ORCHARD_DESIGN.md) | the privacy layer's specification: notes, bundles, circuits, staking, slash debt, wallet formats |
-| [HISTORY.md](HISTORY.md) | how that design got here, and the alternatives rejected |
-| [AUDIT_HISTORY.md](AUDIT_HISTORY.md) | every audit round, its findings, fixes and commits |
+| [ORCHARD_DESIGN.md](ORCHARD_DESIGN.md) | the privacy layer's specification: notes, viewing keys, bundles, circuits, staking, slash debt, shielded vaults, wallet formats |
 | [CHANGELOG.md](CHANGELOG.md) | release notes for operators |
 
 ## License

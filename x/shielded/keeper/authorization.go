@@ -200,3 +200,9 @@ func CarryAuthorization(to, from sdk.Context) sdk.Context {
 	}
 	return to
 }
+
+// WithoutAuthorization strips any private-ante authorization from ctx before
+// handing it to untrusted code (such as CosmWasm contract execution).
+func WithoutAuthorization(ctx sdk.Context) sdk.Context {
+	return ctx.WithValue(authorizedKey{}, (*authorization)(nil))
+}

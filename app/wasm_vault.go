@@ -186,6 +186,7 @@ func (h wasmPrivateActionHandler) ExecutePrivateAction(
 	deposited = deposited.Sort()
 
 	execCtx, write := ctx.CacheContext()
+	execCtx = shieldedkeeper.WithoutAuthorization(execCtx)
 	execCtx = execCtx.WithGasMeter(storetypes.NewGasMeter(m.WasmGasLimit))
 	execCtx = withVaultDeposit(execCtx, contractStr, deposited)
 
@@ -321,11 +322,10 @@ func (m earthCustomMessenger) DispatchMsg(
 	if msg.Custom != nil {
 		return m.dispatchCustom(ctx, contractAddr, msg.Custom)
 	}
-	if msg.Wasm != nil {
-		// Prevent nested/reentrant standard WasmMsg calls from reading the
-		// caller's shielded vault_deposit frame.
-		ctx = withoutVaultDeposit(ctx)
-	}
+	// Strip the parent's vault_deposit frame before forwarding ANY non-Custom
+	// submessage (Wasm, Any, Stargate, IBC, etc.) so a contract cannot spoof or
+	// double-count a shielded deposit through reentrancy via CosmosMsg::Any.
+	ctx = withoutVaultDeposit(ctx)
 	return m.inner.DispatchMsg(ctx, contractAddr, contractIBCPortID, msg)
 }
 
@@ -392,8 +392,12 @@ func (m earthCustomMessenger) handleMintShieldedNote(
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	values, err := shieldedtypes.SplitNoteValues(coin.Amount)
+	if err != nil {
+		return nil, nil, nil, errorsmod.Wrapf(shieldedtypes.ErrInvalidNote, "%s: %v", coin.Denom, err)
+	}
 	if _, noteGas, err := m.shielded.PrivateGasPrices(ctx); err == nil && noteGas > 0 {
-		ctx.GasMeter().ConsumeGas(noteGas, "earth_vault_mint_note")
+		ctx.GasMeter().ConsumeGas(noteGas*uint64(len(values)), "earth_vault_mint_note")
 	}
 	positions, err := m.shielded.MintFromVault(ctx, contractAddr.String(), coin, req.Pc, req.Ciphertext)
 	if err != nil {

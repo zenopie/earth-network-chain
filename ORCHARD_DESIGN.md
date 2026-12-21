@@ -1,11 +1,9 @@
 # Earth privacy design (Orchard-style bundles, stake notes, slash debt)
 
-The current specification of Earth's privacy layer: the shielded pool and its
-bundles, the stake note tree, the circuits, and how every module uses them.
-It states what the chain does now. How the design got here, and the
-alternatives that were rejected, are in [HISTORY.md](HISTORY.md); the audit
-rounds and their fixes in [AUDIT_HISTORY.md](AUDIT_HISTORY.md); release notes
-in [CHANGELOG.md](CHANGELOG.md).
+The current specification of Earth's privacy layer (`earth-3`): the shielded
+pool and its bundles, spend-authorization keys and viewing keys, the stake
+note tree, the circuits, shielded contract vaults, and how every module uses
+them. Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 Principle throughout: **people are private; power and public money are
 public.** Balances, owners and links between a person's txs are hidden;
@@ -13,8 +11,8 @@ module books, validator stake, pool reserves, allocation weights and every
 amount the chain itself computes are public.
 
 Genesis: `networks/genesis.json` sha256
-`bae959be55a37e9c9c06c97207c91b92068202c6b20cacb51c30882c155f2779`, carrying
-the action, stake, vote, membership and move verifying keys
+`9b29521740c234387054b5cea802cd4cb91bb4d6cb4767e5ad6f7f23e1919781`, carrying
+the action, claim, membership, move, stake, and vote verifying keys
 (`networks/genesis/shielded-verifying-keys/*.vk.b64`) and the passport keys
 (`networks/genesis/verifying-keys/`, 33 register circuits). `make genesis-check` and
 `make privacy-vks-check` pin them.
@@ -63,25 +61,26 @@ Tags are ASCII strings read as big-endian integers (`"earth.id"` ->
 | Tag | String | Use |
 | --- | --- | --- |
 | TAG_ID | `earth.id` | idc = H(TAG_ID, id_secret) |
-| TAG_OWNER | `earth.owner` | owner_pk = H(TAG_OWNER, nk) |
+| TAG_OWNER | `earth.owner` | owner_pk = H(TAG_OWNER, ak.x, ak.y, nk) |
 | TAG_LEAF | `earth.leaf` | identity leaf |
 | TAG_SN | `earth.sn` | membership scope nullifier |
 | TAG_PC | `earth.pc` | pool note owner commitment |
 | TAG_CM | `earth.cm` | pool note commitment |
 | TAG_NF | `earth.nf` | pool note nullifier |
-| TAG_VOTE | `earth.vote` | retired (never reuse) |
+| TAG_VOTE | `earth.vote` | reserved (never reuse) |
 | TAG_REG | `earth.reg` | registration binding |
 | TAG_ASSET | `earth.asset` | AssetID |
 | TAG_STAKE | `earth.stake` | stake note commitment |
 | TAG_SPC | `earth.spc` | stake note owner commitment |
 | TAG_SNF | `earth.snf` | stake note nullifier |
-| TAG_OTAG | `earth.otag` | retired (positions' owner tag, v1.2.1; never reuse) |
+| TAG_OTAG | `earth.otag` | reserved (never reuse) |
 | TAG_GW | `earth.gw` (`0x65617274682e6777`) | stake note Groundworks tag |
 | TAG_SNFL | `earth.snfl` (`0x65617274682e736e666c`) | stake nullifier tree leaf |
 | TAG_VNF | `earth.vnf` | stake vote nullifier |
 | TAG_VPAD | `earth.vpad` (`0x65617274682e76706164`) | padding vote nullifier of an unused vote slot |
 | TAG_SLABEL | `earth.slabel` | stake note slash label |
 | TAG_DEBTL | `earth.debtl` | slash debt tree leaf |
+| TAG_SUCC | `earth.succ` | identity succession leaf |
 | TAG_SIGNAL | `earth.signal` | Signal / sighash (chain and wallet only) |
 | TAG_BYTES | `earth.bytes` | Bytes |
 | TAG_SCOPE | `earth.scope` | membership scopes |
@@ -90,9 +89,11 @@ Tags are ASCII strings read as big-endian integers (`"earth.id"` ->
 | TAG_GEN | `earth.gen` (`0x65617274682e67656e`) | value bases |
 | TAG_CV_R | `earth.cv.r` (`0x65617274682e63762e72`) | value-commitment randomness base R |
 | TAG_BSIG | `earth.bsig` | binding signature challenge |
+| TAG_SPEND_G | `earth.spend.g` (`0x65617274682e7370656e642e67`) | spend-authorization base G_SPEND |
+| TAG_SASIG | `earth.sasig` (`0x65617274682e7361736967`) | spend-authorization signature challenge |
 | TAG_BUNDLE | `earth.bundle` | bundle digest |
 
-Go: `zk/privacy/privacy.go` (all but the last four), `zk/orchard/curve.go`.
+Go: `zk/privacy/privacy.go`, `zk/orchard/curve.go` (the last six).
 
 ### 1.3 Curve
 
@@ -108,10 +109,13 @@ Noir's default generator is never used.
                 y = sqrt(x³ − 17), negated if y > (p−1)/2
                 return (x, y)
 
-    G_a = hash_to_point(TAG_GEN, AssetID(denom))     per-asset value base
-    R   = hash_to_point(TAG_CV_R, 0)                 ctr 0:
-          x = 0x07fc551d28471de4eb62cf956996e963f8a0877bb97afd963ad5f296973401ce
-          y = 0x17bbea25d2f097a980174168aaffe0d61e97da2edeb3eec90c3a5e8a3b9328a4
+    G_a     = hash_to_point(TAG_GEN, AssetID(denom)) per-asset value base
+    R       = hash_to_point(TAG_CV_R, 0)             ctr 0:
+              x = 0x07fc551d28471de4eb62cf956996e963f8a0877bb97afd963ad5f296973401ce
+              y = 0x17bbea25d2f097a980174168aaffe0d61e97da2edeb3eec90c3a5e8a3b9328a4
+    G_SPEND = hash_to_point(TAG_SPEND_G, 0)          ctr 0:
+              x = 0x2b484d8b090a9daa84cd3ef668487e4da10a2c9554796636bf5a80e59436d031
+              y = 0x0b11f4a0cb6acc0a44e19fc9bf178291011a67ac375bf1f6aae67a35d5fa90d0
     G_uerth: ctr 0, x = 0x16cbb7…eae68;  G_uanml: ctr 3, x = 0x18a0d7…587a5
 
 The chain and wallets use the least ctr (`orchard.ValueBase`, memoized; no
@@ -125,10 +129,16 @@ constrains `x = H(TAG_GEN, asset, ctr)`, `y² = x³ − 17` and `y ≤ (p−1)/2
 
 ### 2.1 Pool notes
 
-    owner_pk = H(TAG_OWNER, nk)
+    ak       = ask · G_SPEND                          (ask ∈ [1, n−1], spend-authorization secret)
+    owner_pk = H(TAG_OWNER, ak.x, ak.y, nk)
     pc       = H(TAG_PC, owner_pk, rho, rcm)
     cm       = H(TAG_CM, AssetID(denom), value, pc)
     nf       = H(TAG_NF, nk, rho, position)
+
+Separating `ask` (spend authority, never placed in a viewing key) from
+`(ak, nk, ek, ovk)` (full viewing key) lets a watch-only wallet or auditor
+detect every incoming note, outgoing output, and spent nullifier without
+being able to spend notes or forge spend-authorization signatures.
 
 Every note value is at most `MaxNoteValue = 2^63 − 1`: every wallet (Android
 Long, iOS Int64, web) holds values only up to it, so the circuits range-check
@@ -140,11 +150,12 @@ the position, so two notes with the same rho still have distinct nullifiers.
 
 One spend and one output, either may be a dummy.
 
-    private  nk, s_asset, s_value (u64), s_rho, s_rcm, s_pos (u32), s_path[32],
-             o_asset, o_value (u64), o_pc, rcv
-    public   anchor, nf, cm_out, cv_x, cv_y, sighash          (6, in this order)
+    private  ak_x, ak_y, alpha, nk, s_asset, s_value (u64), s_rho, s_rcm,
+             s_pos (u32), s_path[32], o_asset, o_value (u64), o_pc, rcv
+    public   anchor, nf, cm_out, cv_x, cv_y, rk_x, rk_y, sighash    (8, in this order)
 
-    owner_pk = H(TAG_OWNER, nk);  pc = H(TAG_PC, owner_pk, s_rho, s_rcm)
+    rk       = randomize_ak(ak, alpha) = ak + alpha · G_SPEND   (checks ak on curve, ≠ O)
+    owner_pk = H(TAG_OWNER, ak_x, ak_y, nk);  pc = H(TAG_PC, owner_pk, s_rho, s_rcm)
     s_value, o_value < 2^63
     cm_in    = H(TAG_CM, s_asset, s_value, pc)
     s_value ≠ 0  ⇒  merkle_root(cm_in, s_pos, s_path) == anchor
@@ -153,15 +164,16 @@ One spend and one output, either may be a dummy.
     cv       = MSM([G(s_asset), −G(o_asset), R], [s_value, o_value, rcv])
     bind(sighash)
 
-`rcv` is a Field (< p < n) lifted with `EmbeddedCurveScalar::from_field`; the
-bias against uniform mod n is ~2^-127. Spend and output may be different
+`rcv` and `alpha` are Fields (< p < n) lifted with `EmbeddedCurveScalar::from_field`;
+the bias against uniform mod n is ~2^-127. Spend and output may be different
 assets: each term uses its own asset's canonical base.
 
-Dummies: a dummy spend has `s_value = 0` (path not checked, so `anchor`,
-`s_asset`, `s_pos` are free; the wallet uses a fresh random rho, and may use a
-throwaway nk, so nf is unique; the chain records it like any nullifier). A
-dummy output has `o_value = 0`, a random `o_pc` and a ciphertext to a
-throwaway key. Neither needs a flag: a value-0 term adds nothing to cv.
+Dummies: a dummy spend has `s_value = 0` (path not checked, so `s_asset` and
+`s_pos` are free; the wallet uses a fresh random rho and a throwaway `ask`/`nk`,
+so `nf` is unique and `rk` + `spend_auth_sig` verify like a real spend; the
+chain records `nf` like any nullifier). A dummy output has `o_value = 0`, a
+random `o_pc`, a ciphertext to a throwaway key, and 80 random bytes of
+`out_ciphertext`. Neither needs a flag: a value-0 term adds nothing to cv.
 
 Known lint: nargo's "Brillig call isn't properly covered" fires on the two
 hint calls; a false positive (every hint output enters a constraint: ctr feeds
@@ -169,7 +181,9 @@ the Poseidon2 defining x; y the curve equation and the sign check).
 
 ### 2.3 Bundle
 
-    Action  { anchor, nullifier, commitment, cv (x‖y, 64 B), ciphertext (217 B), proof (14,656 B) }
+    Action  { anchor, nullifier, commitment, cv (x‖y, 64 B), ciphertext (217 B),
+              proof (14,656 B), rk (x‖y, 64 B), spend_auth_sig (96 B),
+              out_ciphertext (80 B) }
     Balance { denom, amount: u64 > 0 }                         value LEAVING the pool
     Bundle  { actions[2..32], balances[], binding_sig (96 B) }
 
@@ -177,11 +191,15 @@ Stateless rules (`types.Bundle.ValidateBasic`, `orchard.Bundle.ValidateBasic`):
 
 - `MinActionsPerBundle = 2` .. `orchard.MaxActions = 32` actions (padding with
   dummies); param `max_actions_per_bundle` (2..32, default 16) caps lower.
-- Every field canonical; every cv a Grumpkin point; nullifiers distinct.
+- Every field canonical; every `cv` a Grumpkin point; every `rk` an on-curve
+  non-infinity Grumpkin point; nullifiers distinct.
 - **One anchor per bundle**: every action proves against the same anchor
   (dummies included), so dummies cannot be told from real spends by anchor.
 - Every action ciphertext is exactly `NoteCiphertextBytes` = 217 (a v1 note
   ciphertext; dummies too).
+- Every `out_ciphertext` is exactly `OutCiphertextBytes` = 80 (outgoing
+  viewing ciphertext `earth.out.v1`; random 80 bytes for dummies).
+- Every `spend_auth_sig` is exactly `SpendAuthSigSize` = 96 bytes.
 - Every proof exactly `ProofBytes` = 14,656.
 - Balances positive, one per denom, valid denoms, at most `2 × actions` (a
   balance of an asset no action touches has no discrete log a signer could
@@ -200,7 +218,8 @@ carry a balance.
 ### 2.4 Digest and sighash
 
     digest(bundle) = H(TAG_BUNDLE, N,
-                       anchor_0, nf_0, cm_0, cvx_0, cvy_0, Bytes(ct_0), …,
+                       anchor_0, nf_0, cm_0, cvx_0, cvy_0, Bytes(ct_0),
+                       rkx_0, rky_0, Bytes(out_ct_0), …,
                        M, AssetID(denom_0), amount_0, …)
 
     Signal(type, chain, fields…) = H(TAG_SIGNAL, Bytes(type), Bytes(chain), fields…)
@@ -217,11 +236,14 @@ body's memo (UTF-8 bytes; `Bytes("")` for none), `timeout_height` the body's,
 the tx fields with `types.WithTxFields`). Nothing left in an unsigned private
 tx can change without changing the sighash.
 
-Every action proof binds the sighash; every binding signature signs it; every
-other proof in the msg (membership, passport via its signal, stake, vote)
-binds it as its signal. The per-msg fields are listed with each msg below.
+Every action proof binds the sighash; every binding signature and every
+spend-authorization signature signs it; every other proof in the msg
+(membership, passport via its signal, stake, vote, claim, move) binds it as
+its signal. The per-msg fields are listed with each msg below.
 
-### 2.5 Binding signature
+### 2.5 Binding and spend-authorization signatures
+
+**Binding signature** (proves value conservation across the bundle):
 
     bvk = Σ_i cv_i − Σ_a amount_a · G_a
     bsk = Σ_i rcv_i  mod n                              (wallet)
@@ -232,6 +254,22 @@ binds it as its signal. The per-msg fields are listed with each msg below.
     verify: Rn on curve and ≠ O, s < n, bvk ≠ O, s·R == Rn + e·bvk
 
 `bvk = O` is refused (with bsk = 0 anyone could re-sign another sighash).
+
+**Spend-authorization signature** (RedDSA-style Schnorr over `G_SPEND`, proves
+knowledge of `ask` on every bundle action, stake proof, and stake vote):
+
+    rk  = ak + alpha · G_SPEND                          (in-circuit public input)
+    rsk = ask + alpha  mod n                            (wallet; rsk ≠ 0)
+    sig = Rn.x ‖ Rn.y ‖ s   (96 bytes)
+          k  = SHA-512("earth.sasig.nonce" ‖ rsk ‖ sighash ‖ 32 random bytes) mod n,
+          Rn = k · G_SPEND
+          e  = Poseidon2(TAG_SASIG, Rn.x, Rn.y, rk.x, rk.y, sighash)
+          s  = k + e·rsk mod n
+    verify: rk on curve and ≠ O, Rn on curve and ≠ O, s < n,
+            s · G_SPEND == Rn + e · rk
+
+`rk = O` is refused (`ErrIdentityRk`). Because `alpha` is freshly sampled per
+action/proof, `rk` is unlinkable to `ak` and across spends of the same owner.
 Go: `zk/orchard/binding.go`.
 
 ### 2.6 Soundness
@@ -395,27 +433,24 @@ bytes** (458 field elements) for every circuit; `zk/ultrahonk.Verify` and
 every stateless check (`CheckProofLength`) require exactly that length. Gate
 counts (`bb gates`, nargo 1.0.0-beta.22):
 
-| Circuit | Gates | Dyadic | Public inputs (in order) |
-| --- | --- | --- | --- |
-| action | 8,098 | 2^13 | anchor, nf, cm_out, cv_x, cv_y, sighash |
-| stake | 16,597 | 2^15 | anchor, asset, nf_0, nf_1, cm_out, v_in, v_out, clear_before, debt_root, cr_asset, cr_nf, cr_cm, cr_v_in, cr_move_time, gw_0, gw_1, cr_gw, gw_out, w_out, cr_gw_out, cr_w_out, p_key, p_time, p_ex, sighash |
-| vote | 22,011 | 2^15 | note_root, nf_root, debt_root, asset, weight, proposal_id, vnf_0, vnf_1, sighash |
-| membership | 5,659 | 2^13 | root, scope, nullifier, signal, excluded_dsc, excluded_country, max_activation, max_predecessor |
-| move | 8,362 | 2^14 | root, scope, old_nullifier, new_nullifier, signal |
-| passport (33 `lean_poa_*` variants) | 138,556 – 659,250 | 2^18 – 2^20 | current_date, address, nullifier, dsc_key: positions are params; `address` carries the registration binding, `current_date` is pinned to block time |
+| Circuit | Public inputs (in order) |
+| --- | --- |
+| action | anchor, nf, cm_out, cv_x, cv_y, rk_x, rk_y, sighash (8) |
+| stake | anchor, asset, nf_0, nf_1, cm_out, v_in, v_out, clear_before, debt_root, cr_asset, cr_nf, cr_cm, cr_v_in, cr_move_time, gw_0, gw_1, cr_gw, gw_out, w_out, cr_gw_out, cr_w_out, p_key, p_time, p_ex, rk_x, rk_y, sighash (27) |
+| vote | note_root, nf_root, debt_root, asset, weight, proposal_id, vnf_0, vnf_1, rk_x, rk_y, sighash (11) |
+| membership | root, scope, nullifier, signal, excluded_dsc, excluded_country, max_activation, max_predecessor (8) |
+| move | root, scope, old_nullifier, new_nullifier, signal (5) |
+| claim | root, scopes[0..6], nullifiers[0..6], signal, max_activation (17) |
+| passport (33 `lean_poa_*` variants) | current_date, address, nullifier, dsc_key, idc (5, fixed in code; `address` carries the registration binding, `current_date` is pinned to block time) |
 
-The vote circuit fits the bundled SRS (2^15 + 1 points); the prover's SRS
-hint must be at least the circuit's dyadic size. Action has 94 gates of
-headroom under 2^13. nargo tests: action 41, stake 80, vote 50 (mobile
-`circuits/`), plus privacy_core's Go parity vectors.
-
-Measured (Apple M2): action prove 0.34 s single-thread, 0.16 s on 8 threads;
-Go verify 4.35 ms per action proof; binding check 0.12 ms per bundle.
+All shielded circuits fit the bundled SRS (`2^15 + 1` points); the prover's
+SRS hint must be at least the circuit's dyadic size.
 
 ### 4.1 Stake circuit (`circuits/stake`)
 
-Two lanes, one owner (nk), every input under `anchor`; every note amount
-≤ 2^63−1.
+Two lanes, one owner (`ak, nk`), every input under `anchor`; every note amount
+≤ 2^63−1; proves `rk = randomize_ak(ak, alpha)` (enforcing `ak` on curve and
+non-infinity) and `owner_pk = H(TAG_OWNER, ak_x, ak_y, nk)`.
 
 - **Lane A** (`asset`): up to two inputs, one output; `v_in` credited,
   `v_out` leaving. At most one labelled input, which either
@@ -453,16 +488,18 @@ when it clears; the chain checks them on every proof (section 8.2).
 
 ### 4.2 Vote circuit (`circuits/vote`)
 
-`MAX_NOTES = 2` slots, one nk (one owner):
+`MAX_NOTES = 2` slots, one owner (`ak, nk`):
 
-    private  nk; per slot i: amount_i, rho_i, rcm_i, pos_i, path_i[32], label fields,
-             low_value_i, low_next_value_i, low_next_index_i, low_index_i, low_path_i[32],
-             debt witness
+    private  ak_x, ak_y, alpha, nk; per slot i: amount_i, rho_i, rcm_i, pos_i, path_i[32],
+             label fields, low_value_i, low_next_value_i, low_next_index_i, low_index_i,
+             low_path_i[32], debt witness
     public   note_root, nf_root, debt_root, asset, weight (u64), proposal_id (u64),
-             vnf[0..1], sighash
+             vnf[0..1], rk_x, rk_y, sighash
 
+    rk = randomize_ak(ak, alpha)                             (checks ak on curve, ≠ O)
+    owner_pk = H(TAG_OWNER, ak_x, ak_y, nk)
     slot used (amount_i ≠ 0):
-      cm_i = H(TAG_STAKE, asset, amount_i, H(TAG_SPC, H(TAG_OWNER, nk), rho_i, rcm_i), label_i)
+      cm_i = H(TAG_STAKE, asset, amount_i, H(TAG_SPC, owner_pk, rho_i, rcm_i), label_i)
       merkle_root(cm_i, pos_i, path_i) == note_root
       nf_i = H(TAG_SNF, nk, rho_i, pos_i) absent under nf_root (low leaf, as 3.4)
       vnf_i = H(TAG_VNF, nk, rho_i, pos_i, proposal_id)
@@ -496,12 +533,13 @@ Scopes (`H(TAG_SCOPE, Bytes(kind), args…)`):
 
 | Scope | Args | Used by |
 | --- | --- | --- |
-| `claim` | UTC day | MsgClaimAnmlDays (claim proof, one scope per day, 6.7); MsgClaimAnml before v1.4.0 |
+| `claim` | UTC day | MsgClaimAnmlDays (claim proof, one scope per day, 6.7) |
 | `caretaker` | — | MsgSetCaretaker, MsgMoveCaretaker (move proof) |
 | `handle` | — | MsgBindHandle, MsgMoveHandle (move proof) |
 | `proposal` | proposal_id, round (0, or 1 after the chamber demoted an expedited proposal) | MsgVoteProposal |
 | `removal` | ballot_id | MsgVoteRemoval |
 | `propose_removal` | option_id, UTC day | MsgProposeRemoval (nullifier not recorded) |
+| `app` | Bytes(contract_address), Bytes(app_scope) | CosmWasm `QueryRequest::Custom` `verify_membership` (`app/wasm_membership.go`) |
 
 The signal of every membership proof is the msg's sighash
 (`SignalOf = SighashOf`).
@@ -517,10 +555,7 @@ The signal of every membership proof is the msg's sighash
   `StakeLabel(0x4d4b, 1000, 200)` = `0x2dfbc154973d1d3ec6e03137ba41b5c2cf5119f66cc69e3e58c033a77c80a881`;
   `StakeCM(1, 2, 3, 4)` = `0x0ffc538b4162732774bd5026e7a07bd00d2fe406af55231fa0c255c321ad4232`;
   debt EmptyRoot = `0x0cea3d3e…6903` (3.5).
-- `zk/privacy TestRegistrationBindingPinned`: chain_id "earth-1", idc 1,
-  pc_anml 2, ciphertext_anml "anml", pc_erth 3, ciphertext_erth "erth",
-  affiliate 0 -> `148b3513a501b6ff9c02314f355cb83fb544e22b2a9df79552fe49c944424159`.
-- `zk/orchard`: R, G_uerth, G_uanml (1.3) and point-arithmetic vectors, pinned
+- `zk/orchard`: R, G_SPEND, G_uerth, G_uanml (1.3) and point-arithmetic vectors, pinned
   in privacy_core.
 
 ---
@@ -552,8 +587,10 @@ canonical encoding of what they decode to (one msg, one tx hash).
 4. State checks, cheapest first: anchors, nullifiers, assets registered, room
    in the tree (outputs + 1), the release map (5.3), then the action's own
    (`CheckPrivateAction`).
-5. Verify: the action's own proofs, then every binding signature, then every
-   action proof. In a block (and simulate) proofs run in parallel and the
+5. Verify: the action's own proofs and spend-authorization signatures, then
+   every bundle's binding signature, then every action's spend-authorization
+   signature (`CheckSpendAuths`), then every action proof. In a block (and
+   simulate) proofs run in parallel and the
    first failure in bundle/action order is reported (`orchard.VerifyProofs`,
    deterministic). In CheckTx they run one at a time and stop at the first
    failure (`VerifyProofsSequential`), and proofs seen to verify are cached
@@ -565,8 +602,10 @@ canonical encoding of what they decode to (one msg, one tx hash).
    `AuthorizedAction/Result/Positions`).
 7. Run the action here if its handler must be atomic with the spend
    (`PrivateActionExecutor.ExecutesInAnte`: dex swaps, deposits and LP
-   withdrawals, MsgRedelegate). A refusal there fails the tx in the ante: nothing spent,
-   no fee.
+   withdrawals, MsgRedelegate, MsgExecuteContractPrivate). A refusal there
+   fails the tx in the ante: nothing spent, no fee (except
+   `MsgExecuteContractPrivate` in FinalizeBlock, which retains the fee and
+   atomically refunds deposited coins on contract revert: 5.8).
 
 The ante's writes and events persist when the msg then fails: a failed
 private tx's result still carries its nullifier, note and fee events.
@@ -673,11 +712,11 @@ turnstile. Every note the chain mints to a hidden owner carries a ciphertext
 supplied by the msg that asks for it, bound by that msg's sighash (or
 signature) and emitted with the note.
 
-Events: `shielded_note {position, commitment, ciphertext}`,
+Events: `shielded_note {position, commitment, ciphertext, cv, out_ciphertext}`,
 `shielded_nullifier {nullifier}`, `shielded_root {root, tree_size, height}`,
 `shielded_shield`, `shielded_mint {…, amount, position, ciphertext; owner_pk,
 rho, rcm for an open note}`, `shielded_unshield`, `shielded_spend_to_module`,
-`shielded_fee`, `shielded_asset`.
+`shielded_fee`, `shielded_asset`, `wasm_vault_deposit`, `wasm_vault_refund`.
 
 ### 5.7 Assets
 
@@ -685,6 +724,47 @@ rho, rcm for an open note}`, `shielded_unshield`, `shielded_spend_to_module`,
 derived. `dexlp/<pool>` is admitted on first use and pool-locked
 (`RegisterPoolLockedPrefix`: its notes cannot be unshielded). `derth/` is
 excluded (`ExcludeAssetPrefix`).
+
+### 5.8 Shielded contract vaults (`MsgExecuteContractPrivate` & `wasm_vault`)
+
+Contracts can receive shielded deposits (including ANML, which cannot exist
+as a transparent user balance) and execute anonymously without revealing a
+caller address (`app/wasm_vault.go`, `app/wasm_membership.go`).
+
+    MsgExecuteContractPrivate { bundle, contract, msg, wasm_gas_limit, fee,
+                                refund_pc, refund_ciphertext }
+    sighash fields: Bytes(contract raw address bytes), Bytes(msg),
+                    wasm_gas_limit, fee, Bytes(refund_pc), Bytes(refund_ciphertext)
+
+- **Caller & escrow.** All bundle remainders beyond `fee` (excluding
+  pool-locked denoms) are released into the `wasm_vault` module account and
+  credited to `(contract, denom)` in `VaultBalances`. The contract is executed
+  with `info.sender = WasmPrivateCallerAddress()` (deterministic, unspendable)
+  and `info.funds = []` inside a `CacheContext` metered to `wasm_gas_limit`
+  with the private-ante authorization stripped (`WithoutAuthorization`).
+- **Atomic revert refund.** In CheckTx/Simulate a failing or out-of-gas call
+  is rejected cleanly. In FinalizeBlock, contract state writes roll back, the
+  `uerth` fee stays paid (preventing free-CPU DoS), and every deposited coin is
+  atomically minted back to `refund_pc`/`refund_ciphertext` via `MintFromVault`
+  (`MintNoteSplit`).
+- **Custom messages (`CosmosMsg::Custom`):**
+  - `mint_shielded_note`: debits caller's vault balance and mints a shielded
+    note (v2 blind ciphertext; split-note metered).
+  - `transfer_vault`: moves a vault balance to another contract and optionally
+    executes a callback with `vault_deposit` set for the receiver.
+  - `burn_vault`: debits caller's vault balance and burns through `x/earth`.
+  - `swap_vault`: swaps caller's vault balance through `x/dex`, crediting or
+    burning the output.
+  - `deposit_to_vault`: moves transparent bank coins held by the contract into
+    its own vault balance.
+- **Custom queries (`QueryRequest::Custom`):** `verify_membership` (scoped by
+  `AppScope(caller, app_scope)` with signal bound to `(chain_id, caller,
+  payload)`), `vault_deposit` (shielded coins deposited into the current
+  execution frame), `vault_balance`, `vault_balances`, and `private_caller`.
+- **Reentrancy isolation.** Before dispatching any non-Custom submessage
+  (`Wasm`, `Any`, `Stargate`, `IBC`, etc.), `earthCustomMessenger.DispatchMsg`
+  strips the parent's `vault_deposit` frame (`withoutVaultDeposit`), preventing
+  a contract from spoofing or double-counting a deposit via reentrancy.
 
 ---
 
@@ -972,7 +1052,7 @@ backwards, skipping a successor, a zeroed successor, a succession leaf
 passed off as the identity leaf, wrong old or new secret, another scope,
 a recipient nullifier not the successor's, and a wrong root.
 
-### 6.7 Claims for a run of days (circuits/claim, v1.4.0)
+### 6.7 Claims for a run of days (`circuits/claim`)
 
 MsgClaimAnmlDays claims the consecutive UTC days `first_day..day` at once:
 `day` is today, at most `ClaimWindowDays` (7) days, and one ANML per day
@@ -1008,13 +1088,12 @@ balances are other scopes). A wallet that does not know a day was claimed
 simulate, so that node alone can link that earlier claim to this one.
 
 Claim nullifiers are kept for the window and a day (pruned below
-`today - ClaimWindowDays`). Before v1.4.0 they were kept two days, so the
-upgrade sets `claim_floor_day` (genesis 24) to the day before it ran, the
-oldest day still recorded, and no run starts earlier. nargo tests (11).
+`today - ClaimWindowDays`); `claim_floor_day` (genesis 24) bounds the oldest
+claimable day. nargo tests (11).
 
-MsgClaimAnml is retired by v1.4.0 (ErrClaimRetired, 1132; the type still
-decodes, for the claims made before): a day's claim is a run of one, so no
-claim stands apart by its msg from those that batch.
+Single-day `MsgClaimAnml` is retired (`ErrClaimRetired`, 1132): a day's claim
+is a run of one via `MsgClaimAnmlDays`, so no claim stands apart by its msg
+from those that batch.
 
 ---
 
@@ -1116,8 +1195,7 @@ proof that clears looks like every other. `ClearBefore(now)` = block time −
 window (0 only while the block time is below the window, when clear_before
 must be 0).
 
-The owner tag (field 7, public input `otag`) is retired with positions
-(v1.2.1).
+The owner tag (field 7, public input `otag`) is unused/reserved.
 
 ### 8.3 Msgs
 
@@ -1135,14 +1213,10 @@ Every staking msg: `bundle` (fee: whole uerth balance, except MsgDelegate),
 `<vintage>`, `<now>` and `<credit>` are YYYYMM months (8.9; `<credit>` is
 `credit_vintage`, 0 meaning `<now>`: the current month, or the previous one
 in a month's first `VintageGraceSeconds`, 8.9), and the base vintage's
-denom is the unsuffixed `derth/<v>`. A pre-v1.3.0 msg's `vintage` field 0
+denom is the unsuffixed `derth/<v>`. A `vintage` field of 0
 names the base vintage; a non-zero `vintage` is appended to its sighash as
-`U64(vintage)` (the bracketed field), so a wallet that predates vintages
-still signs the base vintage's msgs, and the base vintage's two encodings
+`U64(vintage)` (the bracketed field), so the base vintage's two encodings
 never share a sighash. MsgCheckIn always names its month (never 0).
-
-MsgLockPosition, MsgUpdatePosition, MsgUnlockPosition and MsgPositionVote
-are retired (v1.2.1); their type URLs are no longer registered.
 
 "spend" = nf_0 **and** nf_1 non-zero: each slot spends a note or pads with
 its own would-be nullifier `H(TAG_NF, nk, rho, 0)` for a fresh random rho
@@ -1207,9 +1281,7 @@ delegation's share truncation). A validator that cannot take a delegation
 now (gone, or slashed to nothing) gets it queued for the epoch end instead.
 Event `shieldedstaking_delegate` carries `delegated` (true when bonded at
 once). Priced at the live rate and earning from its own block, a delegation
-shares in no reward it did not earn. (Before v1.2.1 every delegation waited
-in the queue for the epoch end while its derth already shared the rewards
-accrued meanwhile.)
+shares in no reward it did not earn.
 
 **Undelegate** names its payout destination; the chain pays it:
 
@@ -1254,12 +1326,13 @@ The payout's pc and ciphertext link the undelegate tx to its payout notes
 ### 8.5 Stake votes
 
     MsgStakeVote {bundle 1 (fee), proposal_id 2, validator 3, options 4, weight 5,
-                  proof 8, vote_nullifiers 10 (exactly 2), debt_root 11, vintage 12}
+                  proof 8, vote_nullifiers 10 (exactly 2), debt_root 11, vintage 12,
+                  rk 13, spend_auth_sig 14}
                   reserved 6 ("fee"), 7 ("stake"), 9 ("vote_nullifier"); response field 1 reserved
     public inputs: snapshot.root, snapshot.nf_root, debt_root, AssetID(the vintage's stake denom),
-                   weight, proposal_id, vote_nullifiers[0..1], sighash
+                   weight, proposal_id, vote_nullifiers[0..1], rk_x, rk_y, sighash
     sighash fields: proposal_id, Bytes(validator), Bytes(OptionsBytes(options)), weight,
-                    vote_nullifiers[0..1], debt_root [, U64(vintage) when non-zero]
+                    vote_nullifiers[0..1], debt_root, rk_x, rk_y [, U64(vintage) when non-zero]
 
 - ValidateBasic: exactly 2 vote nullifiers, canonical, non-zero, distinct
   (`CheckVoteNullifiers`; an unused slot carries its padding nullifier);
@@ -1271,8 +1344,7 @@ The payout's pc and ciphertext link the undelegate tx to its payout notes
   supply (1103), any vote nullifier already used on the proposal
   (`UsedVoteNullifiers`; `ErrVoteNullifierUsed` 1119, final, no re-vote), a
   vintage retired by now (1121) or after the snapshot's month
-  (`ProposalSnapshot.vintage` field 10, 1122; 0 for snapshots taken before
-  v1.3.0: not checked). The snapshot's per-validator supply is derth_supply,
+  (`ProposalSnapshot.vintage` field 10, 1122). The snapshot's per-validator supply is derth_supply,
   which counts the live vintages only. A vote cast before its vintage
   retired keeps counting until the proposal ends (as a vote outlives the
   stake that cast it, audit F6).
@@ -1314,7 +1386,7 @@ A stake note votes in Groundworks in place, keyed by its Groundworks tag
   output's unexposed derth, proven by the circuit. Stored as
   `GroundworksVote {id 1, validator 2, derth 3, splits 4, created_height 7,
   weight 8 (not stored: derth × epoch rate, filled by queries), split_epoch
-  10, 11 reserved (split_expires_at, removed in v1.3.0), tag 12, pending 13, pending_key
+  10, 11 reserved, tag 12, pending 13, pending_key
   14, pending_move_time 15, matures_at 16, vintage 17}` (5, 6, 9 reserved:
   the positions' pubkey, nonce, owner_tag). A vote is in its output's
   vintage: lane A's the msg's, the credit lane's the current month (a
@@ -1353,16 +1425,14 @@ A stake note votes in Groundworks in place, keyed by its Groundworks tag
   or merge ends the old note's vote and starts the new note's in one tx.
   Voting, changing the split or renewing alone: a `MsgRestake` of the note
   onto itself with the split. "Stop voting": a restake with no split.
-- **No lease (v1.3.0).** A stake note's vote ends with its vintage (8.9):
+- **No lease.** A stake note's vote ends with its vintage (8.9):
   at the vintage's retirement its totals are dropped and the voter
   re-filed (EndBlock of the block after the boundary), and its record is
   deleted by the note's withdrawal (its tag cancels it) or by the dead-vote
   sweep (BeginBlock, `DeadVoteSweepLimit` 200 a block, event action
   `retired`; an orphaned index entry is dropped and a vote that cannot be
   removed is parked with an event, so the sweep never stalls). A
-  check-in re-casts it in the current vintage. (Before v1.3.0 each vote
-  carried `split_expires_at` = cast + `groundworks_lease_seconds` and lapsed
-  through x/allocation's lease sweep; operators' splits keep that lease.)
+  check-in re-casts it in the current vintage. Operators' splits keep a lease.
 - A vote keeps its Groundworks weight whatever its validator's status
   (jailed, unbonding, unbonded) until its vintage retires: it is the holder's
   private stake, not the validator's power. Only an operator's self-bond is
@@ -1391,9 +1461,8 @@ Queries: `Query/GroundworksVotes` (`/earth/shieldedstaking/v1/groundworks_votes`
 paginated; a wallet finds its own by its notes' tags) and
 `Query/GroundworksVote {id}` (`/earth/shieldedstaking/v1/groundworks_votes/{id}`).
 Event `shieldedstaking_groundworks_vote {action (cast, cancelled, matured,
-retired; lapsed before v1.3.0), vote_id, tag, validator, derth, weight,
-options, vintage, pending, matures_at}` (`split_expires_at` was dropped in
-v1.3.0; `GroundworksVote` field 11 is reserved).
+retired), vote_id, tag, validator, derth, weight,
+options, vintage, pending, matures_at}` (`GroundworksVote` field 11 is reserved).
 
 **Privacy (accepted).** Per vote, the validator, the weight (about the
 voting note's derth) and the split are public; the owner is not. A vote
@@ -1402,17 +1471,9 @@ the move tx). A voter's
 stake txs at a validator are linked into one pseudonymous history with
 amounts: each tx publishes the tag of the note the previous one voted with
 and starts the next vote. A non-voter's tags are random-looking values that
-link nothing (a note's tag appears once, when it is spent).
-
-**Positions (retired, v1.2.1).** Groundworks was voted by positions: derth
-locked out of a note into a public object under an owner tag, with its own
-lock, update, unlock and gov-vote msgs. The v1.2.1 handler
-(`MigrateV1_2_1`) deletes any left (records, leases, totals, the
-by-validator index and their gov votes; their derth leaves the
-validator's supply, its backing staying with the remaining holders, unless
-it is the whole supply) and re-files the voters they fed.
-earth-1 had none. Genesis keeps the field names `positions` (5) and
-`next_position_id` (6), now holding the votes and the next vote id.
+link nothing (a note's tag appears once, when it is spent). Genesis uses the
+field names `positions` (5) and `next_position_id` (6) to store the active
+Groundworks votes and the next vote id.
 
 ### 8.7 Redelegation and the slash debt
 
@@ -1459,7 +1520,7 @@ credit the value does not buy (1103), move_time out of range (1120).
 A move with an entry is recorded (`Move {key, src, dst, height, move_time,
 credited, shares, entry_height, completion, retained, vintage 11}`, key = the
 credit nullifier, vintage = dst's current vintage, where the credit landed;
-0 before v1.3.0 = the base) until the entry matures; indexed by entry and by
+0 = the base) until the entry matures; indexed by entry and by
 completion.
 
 Event `shieldedstaking_redelegate {src_validator, dst_validator, derth,
@@ -1563,7 +1624,7 @@ MsgSetWithdrawAddress (1116/1117). Compounding resets an operator withdraw
 address found pointing elsewhere. A vesting account cannot operate a
 validator (1118). The only way to take income out is to unbond the self-bond.
 
-### 8.9 Stake vintages (v1.3.0)
+### 8.9 Stake vintages
 
 Abandoned private stake stops earning and voting after about a year without
 a check-in, while amounts stay private except at the check-in.
@@ -1806,22 +1867,8 @@ anonymity set of that vintage's notes only, smaller than the validator's:
 wallets should check in early in a month, when the current vintage is
 young, and need not check in more than once a year. Within a vintage
 nothing new is revealed. A retired vintage's total supply and value are
-public (they were part of public books already).
-
-**Upgrade (MigrateV1_3_0, earth-1 only; removed after the earth-2 launch).** The upgrade month becomes the base vintage
-and every book's derth_supply becomes its base vintage supply: these two,
-and a check that x/staking's unbonding_time is at most
-`MaxUnbondingSeconds`, run first in one cache, and if any fails the
-migration writes nothing and returns the error, so the upgrade handler
-fails and the chain halts at the upgrade height for a fixed binary (audit
-1, L5: carrying on would leave the base vintage unset, and the base vintage
-never falls back to the current month: it is an error when unset). Then,
-best-effort (a failed step is logged and evented, stage
-`upgrade_v1_3_0/<step>`, and left as it was): every Groundworks vote joins
-the base vintage (its lease, field 11, now reserved, is dropped); the lease
-queue (prefix 58) and the per-(validator, option) totals (prefix 29) are
-cleared and the totals rebuilt per vintage (voters unchanged, re-filed at
-the end of the block); every open move's credit is in the base vintage.
+public (they were part of public books already). The chain's launch month is
+the base vintage (`base_vintage` in genesis).
 
 ---
 
@@ -1842,11 +1889,9 @@ the end of the block); every open move's credit is in the base vintage.
   an operator's split (`MsgSetAllocations`, `Voter.expires_at` field 5).
   Casting again renews the lease (from that block); a resync at a new
   weight keeps it. Genesis refuses an account's Groundworks split with no
-  `expires_at`. Stake notes' votes carry no lease since v1.3.0: they end
-  with their stake vintage (8.6, 8.9); the `GwLapses` queue (prefix 58)
-  was cleared by the upgrade and the field is reserved. x/allocation has
-  no plug-in lease queues since v1.3.0: operators' splits are the only
-  leased weight.
+  `expires_at`. Stake notes' votes carry no lease: they end
+  with their stake vintage (8.6, 8.9); operators' splits are the only
+  leased weight in `x/allocation`.
   - **Where a lease retires: only x/allocation's BeginBlock sweep**
     (`SweepLapses`, from the BeginBlocker's settle of each stream). It walks
     every lease due by the block time in time order (`VoterLapses`), settles
@@ -1861,10 +1906,8 @@ the end of the block); every open move's credit is in the base vintage.
     block's casts share one lapse second and only a halt packs several
     blocks' worth into one sweep. Account leases are operators' only, one
     per operator, so the first block after a halt retires at most one lease
-    per operator. (Until v1.3.0 stake note votes were leased too, bounded by
-    `max_private_actions_per_block` x H / block_time after a halt of H
-    seconds; they now end with their vintage, whose retirement is bounded
-    per block: 8.9.)
+    per operator. Stake note votes end with their vintage, whose retirement is
+    bounded per block (8.9).
   - **Every other settle** (a tx, a staking hook, an EndBlock resync:
     `AdvanceIndex` / `advanceIndexTo`) moves the index only and never
     touches a voter, vote or total, so a caller that reads a vote
@@ -1882,14 +1925,12 @@ the end of the block); every open move's credit is in the base vintage.
     failed in (`LapseRetryAt`, `LapseRetrySeconds`), counting meanwhile,
     never halting. A deterministic failure therefore keeps its weight, and
     its options keep earning on it, for good: alert on it.
-  - Events: `split_lapsed` (operators). (Before v1.3.0 also
-    `shieldedstaking_groundworks_vote` with action `lapsed` for stake note
-    votes.)
+  - Events: `split_lapsed` (operators).
   - **Alerting** (x/allocation/types/events.go; none halts anything):
 
     | event | attributes | meaning | alert |
     | --- | --- | --- | --- |
-    | `lease_retire_failed` | `stream`, `lapser` (`account`; `groundworks_votes` before v1.3.0), `key` (voter; valoper before v1.3.0), `expires_at`, `retry_at`, `error` | a due lease could not be retired; it counts until `retry_at` and retries daily for ever | any occurrence (page) |
+    | `lease_retire_failed` | `stream`, `lapser` (`account`), `key` (voter), `expires_at`, `retry_at`, `error` | a due lease could not be retired; it counts until `retry_at` and retries daily for ever | any occurrence (page) |
     | `lease_settle_held` | `stream`, `expires_at` | a settle other than the sweep met a due lease and held the index there; should never happen | any occurrence (page) |
     | `lease_backlog_drained` | `stream`, `lapse_seconds` | one sweep walked more than 1000 lapse seconds (a halt's backlog), exact but slow | informational |
 
@@ -1992,7 +2033,7 @@ pc or blind ciphertext (a held one: with one), retry_at not set exactly when att
 Groundworks vote's derth + pending outside 1..2^63−1 (either negative), a
 pending exposure without its move key, move time and matures_at (or those
 without a pending exposure), a malformed, zero or repeated
-tag, a vote without a split or a vintage, or with a lease (v1.3.0); a
+tag, a vote without a split or a vintage, or with a lease; a
 vintage supply that is not positive, repeated, not a vintage or at a
 validator with no book, or a book whose derth_supply is not its vintage
 supplies' sum; a retired vintage with remaining_supply outside
@@ -2112,7 +2153,7 @@ Ciphertexts in msgs are at most `MaxCiphertextBytes` (1,024).
   (redelegation, check-in) land in the current month: prove for it, and
   re-prove if the month turns before the tx lands (the ante refuses at no
   cost). Set every msg's `vintage` to the notes' month (0 is accepted for
-  the base vintage, for wallets before v1.3.0; a non-zero value is appended
+  the base vintage; a non-zero value is appended
   to the sighash). Keep one note per (validator, vintage). Check in each
   note before its vintage's `retires_at` (once a year is enough; early in a
   month: the current vintage's anonymity set grows through the month): one
@@ -2131,7 +2172,7 @@ Ciphertexts in msgs are at most `MaxCiphertextBytes` (1,024).
   vote). Moved stake needs no re-vote. To vote all stake, send one
   `MsgRestake` per validator with the split; to stop, one with none. A
   restored wallet adopts its split from `Query/GroundworksVotes` (the vote
-  whose tag is one of its notes'). Votes have no lease since v1.3.0: a
+  whose tag is one of its notes'). Votes have no lease: a
   check-in carries them into the current vintage.
 - **Validator list** (`Query/Validators`, `/earth/shieldedstaking/v1/validators`):
   wallets read **every page** of it, at one height (the response's `height`;
@@ -2236,8 +2277,8 @@ Accepted:
   human votes rescope.
 - derth is owner-locked, but nk can be sold off-chain. If whole-account sales
   appear, stake notes could additionally be bound to a personhood identity.
-- Transparent tx replay across earth-1 relaunches (account numbers are not
-  offset).
+- Transparent tx replay across relaunches under the same chain id (account numbers are not
+  offset; relaunches always bump the chain id).
 - A single YES carries an uncontested removal ballot (by design).
 - Contract, ICA and group operators; dust undelegations; TWAP precision; the
   export-to-relaunch gap credited at the pre-export price.

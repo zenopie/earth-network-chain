@@ -50,7 +50,7 @@ type Upgrade struct {
 // earth-3 launches from a fresh genesis with Orchard-grade viewing keys
 // (Grumpkin spend-authorization keys, outgoing viewing ciphertexts, and
 // per-tx payment disclosures), claim/wasm_vault baked into genesis, and zero
-// min_delegation; every earlier earth-2 upgrade belongs to the chain it replaced.
+// min_delegation.
 var Upgrades = []Upgrade{}
 
 // setupUpgrades registers the upgrade handlers and, if the node is restarting
