@@ -201,13 +201,21 @@ func (q appMembershipQuerier) handleVerifyMembership(
 	scope := privacy.AppScope(callerStr, req.AppScope)
 	signal := privacy.AppSignal(ctx.ChainID(), callerStr, req.Signal)
 
+	maxActivation := req.MaxActivation
+	if maxActivation == 0 {
+		maxActivation = personhoodtypes.NoBound
+	}
+	maxPredecessor := req.MaxPredecessor
+	if maxPredecessor == 0 {
+		maxPredecessor = personhoodtypes.NoBound
+	}
 	st := personhoodkeeper.MembershipStatement{
 		Scope:           scope,
 		Signal:          signal,
 		ExcludedDsc:     fr.Element{},
 		ExcludedCountry: fr.Element{},
-		MaxActivation:   req.MaxActivation,
-		MaxPredecessor:  req.MaxPredecessor,
+		MaxActivation:   maxActivation,
+		MaxPredecessor:  maxPredecessor,
 	}
 	if err := q.personhood.VerifyMembership(ctx, m, st); err != nil {
 		return nil, err
