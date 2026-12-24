@@ -50,8 +50,8 @@
     "the git commit — the file would otherwise change every time anyone rebuilt it."
   ],
 
-  "chain_id": "earth-3",
-  "genesis_time": "2026-12-21T16:30:00Z",
+  "chain_id": "earth-4",
+  "genesis_time": "2026-12-25T00:00:00Z",
   "initial_height": 1,
   "app_version": "1",
 

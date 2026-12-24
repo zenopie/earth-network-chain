@@ -318,7 +318,7 @@
                 "description": {
                   "details": "",
                   "identity": "",
-                  "moniker": "earth-validator",
+                  "moniker": "earth-akash-validator",
                   "security_contact": "",
                   "website": ""
                 },
@@ -340,7 +340,7 @@
             "unordered": false
           },
           "signatures": [
-            "/jY4giJl36Wop/yEp+DTCAEja0QnqKNlWsr1LF//f+lZyUjziaQKunuysJJ75lQp53zBM8DORzdWZ8LJBnmkYw=="
+            "pLGDC5FWRMf6/jOU+pqYO4iBDclVoliXmvY0+k64Y7lm4118CCvWE3b+onpblnrCCUlcM5lr2qmEfkyF/q4RvA=="
           ]
         }
       ]
@@ -2309,7 +2309,7 @@
     }
   },
   "app_version": "0.0.1-5b5d77d3",
-  "chain_id": "earth-3",
+  "chain_id": "earth-4",
   "consensus": {
     "params": {
       "abci": {
@@ -2334,6 +2334,6 @@
       }
     }
   },
-  "genesis_time": "2026-12-21T16:30:00Z",
+  "genesis_time": "2026-12-25T00:00:00Z",
   "initial_height": 1
 }
