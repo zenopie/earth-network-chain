@@ -226,7 +226,7 @@ func (k Keeper) privateTally(ctx context.Context, proposalID uint64, validators 
 			if !ok || val.DelegatorShares.IsZero() {
 				return false, nil
 			}
-			s, err := k.snapshotSupply(ctx, snap, valoper)
+			s, snapScale, err := k.snapshotSupplyScaled(ctx, snap, valoper)
 			if err != nil {
 				return true, err
 			}
@@ -264,7 +264,23 @@ func (k Keeper) privateTally(ctx context.Context, proposalID uint64, validators 
 				return true, err
 			}
 			if sNow.IsPositive() && val.BondedTokens.IsPositive() {
-				worth := voted.MulInt(b).QuoInt(sNow).
+				// voted is denominated in snapScale units while sNow is in
+				// curScale (BookScale) units. Rescale voted into curScale units
+				// so a BookScale bump during an open proposal never shrinks
+				// private stake voting power (CH-H3).
+				curScale, err := k.BookScale(ctx, valoper)
+				if err != nil {
+					return true, err
+				}
+				votedNow := voted
+				if curScale != snapScale {
+					if curScale > snapScale && curScale%snapScale == 0 {
+						votedNow = voted.MulInt(math.NewIntFromUint64(curScale / snapScale))
+					} else {
+						votedNow = voted.MulInt(math.NewIntFromUint64(curScale)).QuoInt(math.NewIntFromUint64(snapScale))
+					}
+				}
+				worth := votedNow.MulInt(b).QuoInt(sNow).
 					Mul(val.DelegatorShares).QuoInt(val.BondedTokens)
 				if ded.GT(worth) {
 					ded = worth

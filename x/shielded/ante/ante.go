@@ -389,6 +389,23 @@ func (d PrivateMsgDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate boo
 	if err := d.K.ExecutePrivateAction(pool, msg, actionPrepared); err != nil {
 		return ctx, err
 	}
+	// In CheckTx / ReCheckTx, record action-level uniqueness keys in checkState
+	// for non-ante actions so conflicting mempool txs with distinct fee bundles
+	// are rejected immediately instead of filling block gas/action caps and
+	// failing in FinalizeBlock without paying fees.
+	if hasAction && ctx.IsCheckTx() && !simulate {
+		execInAnte := false
+		if ex, ok := action.(types.PrivateActionExecutor); ok && ex.ExecutesInAnte(msg) {
+			execInAnte = true
+		}
+		if !execInAnte {
+			if reserver, ok := action.(types.CheckTxReserver); ok {
+				if err := reserver.ReserveInCheckTx(pool, msg, actionPrepared); err != nil {
+					return ctx, err
+				}
+			}
+		}
+	}
 	// Carry the authorization, not the infinite meter, into the msg.
 	ctx = keeper.CarryAuthorization(ctx, pool)
 	ctx.EventManager().EmitEvent(sdk.NewEvent(sdk.EventTypeTx, sdk.NewAttribute(sdk.AttributeKeyFee, feeTx.GetFee().String())))

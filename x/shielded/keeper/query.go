@@ -168,17 +168,22 @@ func (q queryServer) VaultBalances(ctx context.Context, req *types.QueryVaultBal
 	if req == nil || req.Contract == "" {
 		return nil, status.Error(codes.InvalidArgument, "contract address is required")
 	}
-	if _, err := q.k.addressCodec.StringToBytes(req.Contract); err != nil {
+	bz, err := q.k.addressCodec.StringToBytes(req.Contract)
+	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "invalid contract address: %v", err)
 	}
-	coins, err := q.k.GetAllVaultBalances(ctx, req.Contract)
+	canon, err := q.k.addressCodec.BytesToString(bz)
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid contract address: %v", err)
+	}
+	coins, err := q.k.GetAllVaultBalances(ctx, canon)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	out := make([]types.ContractVaultBalance, 0, len(coins))
 	for _, c := range coins {
 		out = append(out, types.ContractVaultBalance{
-			Contract: req.Contract,
+			Contract: canon,
 			Denom:    c.Denom,
 			Amount:   c.Amount,
 		})

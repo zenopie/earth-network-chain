@@ -344,7 +344,13 @@ func TestDexAnmlPoolLiquidity(t *testing.T) {
 	ps := e.build(spend{denom: lp, inputs: []*wnote{shareNote}, valueOut: shareNote.value})
 	unshield := &shieldedtypes.MsgSend{Bundle: ps.b, Fee: ps.fee, Receiver: e.bech(e.userAddr())}
 	unproven(unshield)
-	ct = e.checkTx(e.privateTx(unshield))
+	ub := e.app.TxConfig().NewTxBuilder()
+	require.NoError(t, ub.SetMsgs(unshield))
+	ub.SetGasLimit(shGas(len(unshield.Bundle.Actions)))
+	ub.SetFeeAmount(sdk.NewCoins(sdk.NewCoin("uerth", shieldedtypes.TotalFee(unshield))))
+	ubBz, err := e.app.TxConfig().TxEncoder()(ub.GetTx())
+	require.NoError(t, err)
+	ct = e.checkTx(ubBz)
 	require.Equal(t, shieldedtypes.ErrSendRestricted.ABCICode(), ct.Code, ct.Log)
 	ercPc, tokPc := e.w.fresh("uerth", 0), e.w.fresh("uanml", 0)
 	wrongPool := &dextypes.MsgRemoveLiquidityShielded{Bundle: ps.b, PoolId: anmlPool + 1,

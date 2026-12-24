@@ -38,12 +38,22 @@ func ValidateOperatorWithdrawAddrs(cdc codec.JSONCodec, txDecoder sdk.TxDecoder,
 		modules[authtypes.NewModuleAddress(name).String()] = name
 	}
 	for _, wi := range distr.DelegatorWithdrawInfos {
-		if wi.DelegatorAddress != wi.WithdrawAddress {
-			foreign[wi.DelegatorAddress] = wi.WithdrawAddress
+		delBz, err := sdk.AccAddressFromBech32(wi.DelegatorAddress)
+		if err != nil {
+			return fmt.Errorf("distribution delegator %q: %w", wi.DelegatorAddress, err)
+		}
+		wdBz, err := sdk.AccAddressFromBech32(wi.WithdrawAddress)
+		if err != nil {
+			return fmt.Errorf("distribution withdraw address %q: %w", wi.WithdrawAddress, err)
+		}
+		delCanon := delBz.String()
+		wdCanon := wdBz.String()
+		if delCanon != wdCanon {
+			foreign[delCanon] = wdCanon
 			// A module account's rewards (x/shieldedstaking's are every
 			// private staker's) are paid to the module itself (audit 4, G2).
-			if name, ok := modules[wi.DelegatorAddress]; ok {
-				return fmt.Errorf("the %s module account has withdraw address %s: a module account's rewards stay with it", name, wi.WithdrawAddress)
+			if name, ok := modules[delCanon]; ok {
+				return fmt.Errorf("the %s module account has withdraw address %s: a module account's rewards stay with it", name, wdCanon)
 			}
 		}
 	}

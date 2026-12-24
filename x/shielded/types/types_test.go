@@ -251,9 +251,36 @@ func TestGenesisValidate(t *testing.T) {
 		"out > in": func(g *types.GenesisState) {
 			g.Turnstiles = []types.Turnstile{{Denom: "uerth", In: math.OneInt(), Out: math.NewInt(2)}}
 		},
+		"vault empty contract": func(g *types.GenesisState) {
+			g.VaultBalances = []types.ContractVaultBalance{{Contract: "", Denom: "uanml", Amount: math.OneInt()}}
+		},
+		"vault bad contract": func(g *types.GenesisState) {
+			g.VaultBalances = []types.ContractVaultBalance{{Contract: "not-bech32", Denom: "uanml", Amount: math.OneInt()}}
+		},
+		"vault zero amount": func(g *types.GenesisState) {
+			addr := sdk.AccAddress(make([]byte, 20)).String()
+			g.VaultBalances = []types.ContractVaultBalance{{Contract: addr, Denom: "uanml", Amount: math.ZeroInt()}}
+		},
+		"vault bad denom": func(g *types.GenesisState) {
+			addr := sdk.AccAddress(make([]byte, 20)).String()
+			g.VaultBalances = []types.ContractVaultBalance{{Contract: addr, Denom: "!!bad!!", Amount: math.OneInt()}}
+		},
+		"vault dup": func(g *types.GenesisState) {
+			addr := sdk.AccAddress(make([]byte, 20)).String()
+			vb := types.ContractVaultBalance{Contract: addr, Denom: "uanml", Amount: math.OneInt()}
+			g.VaultBalances = []types.ContractVaultBalance{vb, vb}
+		},
 	} {
 		g := types.DefaultGenesis()
 		mutate(g)
 		require.Error(t, g.Validate(), name)
 	}
+	// Valid canonical vault balance passes validation.
+	g := types.DefaultGenesis()
+	g.VaultBalances = []types.ContractVaultBalance{{
+		Contract: sdk.AccAddress(make([]byte, 20)).String(),
+		Denom:    "uanml",
+		Amount:   math.NewInt(42),
+	}}
+	require.NoError(t, g.Validate())
 }

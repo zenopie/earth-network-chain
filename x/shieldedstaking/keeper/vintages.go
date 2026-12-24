@@ -412,9 +412,6 @@ func (k Keeper) retireVintage(ctx context.Context, valoper string, m uint32, s m
 	if err := k.VintageSupplies.Remove(ctx, key); err != nil {
 		return err
 	}
-	if err := k.VintageScales.Remove(ctx, key); err != nil {
-		return err
-	}
 	if err := k.RetiredVintages.Set(ctx, key, rv); err != nil {
 		return err
 	}

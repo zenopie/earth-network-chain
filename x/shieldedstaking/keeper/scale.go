@@ -214,6 +214,9 @@ func (k Keeper) maybeBumpScale(ctx context.Context, valoper string, cur uint32) 
 // that `amount` uerth buys: floor(amount * S / (B * factor)), or amount when S == 0.
 func derthForScaled(amount, backing, supply math.Int, factor uint64) (math.Int, error) {
 	if !supply.IsPositive() {
+		if factor > 1 {
+			return amount.QuoRaw(int64(factor)), nil
+		}
 		return amount, nil
 	}
 	if !backing.IsPositive() {

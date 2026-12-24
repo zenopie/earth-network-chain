@@ -59,6 +59,32 @@ func (a registerAction) VerifyPrivateAction(ctx context.Context, msg shieldedtyp
 	return a.k.verifyRegistrationProofIn(ctx, msg.(*types.MsgRegister), prepared.(preparedRegistration))
 }
 
+var (
+	_ shieldedtypes.CheckTxReserver = registerAction{}
+	_ shieldedtypes.CheckTxReserver = claimDaysAction{}
+)
+
+func (a registerAction) ReserveInCheckTx(ctx sdk.Context, msg shieldedtypes.PrivateMsg, prepared any) error {
+	m := msg.(*types.MsgRegister)
+	p := prepared.(preparedRegistration)
+	if err := a.k.UsedBindings.Set(ctx, p.binding, p.proofDate); err != nil {
+		return err
+	}
+	if err := a.k.UsedIdcs.Set(ctx, m.Idc); err != nil {
+		return err
+	}
+	now := ctx.BlockTime().Unix()
+	return a.k.Registrations.Set(ctx, p.nullifier, types.Registration{
+		Nullifier:    p.nullifier,
+		RegisteredAt: now,
+		ActivatedAt:  now,
+		DscKey:       p.dsc.key,
+		Country:      p.dsc.country,
+		Idc:          m.Idc,
+		ProofDate:    p.proofDate,
+	})
+}
+
 // --- MsgClaimAnml --------------------------------------------------------
 
 // claimAction refuses MsgClaimAnml, retired by v1.4.0, before anything is
@@ -196,6 +222,16 @@ func (a claimDaysAction) CheckPrivateAction(ctx context.Context, msg shieldedtyp
 
 func (a claimDaysAction) VerifyPrivateAction(ctx context.Context, msg shieldedtypes.PrivateMsg, prepared any) error {
 	return a.k.VerifyClaimDays(ctx, msg.(*types.MsgClaimAnmlDays).Claim, prepared.(ClaimDaysStatement))
+}
+
+func (a claimDaysAction) ReserveInCheckTx(ctx sdk.Context, msg shieldedtypes.PrivateMsg, _ any) error {
+	m := msg.(*types.MsgClaimAnmlDays)
+	for i, nf := range m.Claim.Nullifiers {
+		if err := a.k.ClaimNullifiers.Set(ctx, collections.Join(m.FirstDay+uint64(i), nf)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // --- MsgSetCaretaker -----------------------------------------------------

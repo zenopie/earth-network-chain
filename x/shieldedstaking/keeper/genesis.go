@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 
 	"cosmossdk.io/collections"
 	"cosmossdk.io/math"
@@ -70,8 +71,10 @@ func (k Keeper) InitGenesis(ctx context.Context, gs types.GenesisState) error {
 		if !isValidScale(vs.Scale) {
 			return fmt.Errorf("genesis vintage supply %s/%d: invalid scale %d", vs.Validator, vs.Vintage, vs.Scale)
 		}
-		if err := k.VintageSupplies.Set(ctx, collections.Join(vs.Validator, vs.Vintage), vs.Supply); err != nil {
-			return err
+		if vs.Supply.IsPositive() {
+			if err := k.VintageSupplies.Set(ctx, collections.Join(vs.Validator, vs.Vintage), vs.Supply); err != nil {
+				return err
+			}
 		}
 		if err := k.VintageScales.Set(ctx, collections.Join(vs.Validator, vs.Vintage), normalizeScale(vs.Scale)); err != nil {
 			return err
@@ -407,6 +410,11 @@ func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) 
 	if gs.BaseVintage, err = k.baseVintage(ctx); err != nil {
 		return nil, err
 	}
+	type vkey struct {
+		val     string
+		vintage uint32
+	}
+	exportedScales := map[vkey]bool{}
 	if err := k.VintageSupplies.Walk(ctx, nil, func(key collections.Pair[string, uint32], s math.Int) (bool, error) {
 		sc, err := k.VintageScale(ctx, key.K1(), key.K2())
 		if err != nil {
@@ -415,10 +423,28 @@ func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) 
 		gs.VintageSupplies = append(gs.VintageSupplies, types.VintageSupply{
 			Validator: key.K1(), Vintage: key.K2(), Supply: s, Scale: sc,
 		})
+		exportedScales[vkey{key.K1(), key.K2()}] = true
 		return false, nil
 	}); err != nil {
 		return nil, err
 	}
+	if err := k.VintageScales.Walk(ctx, nil, func(key collections.Pair[string, uint32], sc uint64) (bool, error) {
+		if exportedScales[vkey{key.K1(), key.K2()}] {
+			return false, nil
+		}
+		gs.VintageSupplies = append(gs.VintageSupplies, types.VintageSupply{
+			Validator: key.K1(), Vintage: key.K2(), Supply: math.ZeroInt(), Scale: normalizeScale(sc),
+		})
+		return false, nil
+	}); err != nil {
+		return nil, err
+	}
+	sort.Slice(gs.VintageSupplies, func(i, j int) bool {
+		if gs.VintageSupplies[i].Validator != gs.VintageSupplies[j].Validator {
+			return gs.VintageSupplies[i].Validator < gs.VintageSupplies[j].Validator
+		}
+		return gs.VintageSupplies[i].Vintage < gs.VintageSupplies[j].Vintage
+	})
 	if err := k.RetiredVintages.Walk(ctx, nil, func(_ collections.Pair[string, uint32], rv types.RetiredVintage) (bool, error) {
 		gs.RetiredVintages = append(gs.RetiredVintages, rv)
 		return false, nil

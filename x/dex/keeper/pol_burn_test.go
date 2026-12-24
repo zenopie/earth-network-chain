@@ -1,6 +1,7 @@
 package keeper_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -344,4 +345,42 @@ func TestPolBurnAuctionDoesNotDonateToExternalLPs(t *testing.T) {
 		"spoke slice must buy back ERTH rather than donate to external LPs, burned=%s", bank.burned.AmountOf("uerth"))
 	require.True(t, bank.burned.AmountOf("utok").IsZero())
 	require.Equal(t, math.NewInt(2_000_000), pool.ReserveToken.Amount)
+}
+
+// TestPolBurnZeroGrossErthNoDonation verifies CH-M4: when swapTokenForHub
+// floors grossErth to 0 against a dust external LP, auction POL retirement
+// must NOT donate outToken into the pool's ReserveToken — it routes outToken
+// to the community pool sink (or burns it if no sink is wired).
+func TestPolBurnZeroGrossErthNoDonation(t *testing.T) {
+	k, ctx, bank := initRewardFixture(t)
+	const poolID = uint64(2)
+	seedFundedPool(t, k, ctx, bank, poolID, 10, 10_000_000_000, 0)
+	bank.setSupply(types.LPShareDenom(poolID), math.NewInt(1000))
+	bank.fundModule(sdk.NewCoin(types.LPShareDenom(poolID), math.NewInt(900)))
+
+	var sunk sdk.Coins
+	k.RegisterCommunityPoolSink(func(_ context.Context, coins sdk.Coins) error {
+		sunk = sunk.Add(coins...)
+		return nil
+	})
+
+	require.NoError(t, k.PolBurns.Set(ctx, poolID, types.PolBurn{
+		PoolId:          poolID,
+		TotalShares:     math.NewInt(900),
+		SharesRemaining: math.NewInt(900),
+		StartTime:       ctx.BlockTime().Unix() - types.PolBurnSeconds/10,
+		DurationSeconds: types.PolBurnSeconds,
+		BurnToken:       false,
+	}))
+
+	// Advance 10% (90 shares -> 0 uerth, 900_000_000 utok; remaining reserves
+	// are 10 uerth and 9_100_000_000 utok -> grossErth = 10*9e8 / 1e10 = 0).
+	require.NoError(t, k.BurnDuePol(ctx))
+
+	pool, err := k.Pool.Get(ctx, poolID)
+	require.NoError(t, err)
+	require.Equal(t, math.NewInt(9_100_000_000), pool.ReserveToken.Amount,
+		"outToken must NOT be donated back into dust external LP reserves when grossErth == 0")
+	require.Equal(t, math.NewInt(900_000_000), sunk.AmountOf(seedTokenDenom(poolID)),
+		"outToken must be routed to communityPoolSink instead of donated")
 }

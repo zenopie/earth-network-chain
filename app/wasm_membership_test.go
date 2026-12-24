@@ -16,6 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/earth-network/earth/zk/privacy"
+	"strings"
+
+	personhoodtypes "github.com/earth-network/earth/x/personhood/types"
+	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
 )
 
 func TestAppScopeDomainSeparation(t *testing.T) {
@@ -52,7 +56,8 @@ func TestAppMembershipQuerierMetersGasAndRejectsBadAnchor(t *testing.T) {
 	appOptions[flags.FlagHome] = t.TempDir()
 
 	a := New(log.NewNopLogger(), dbm.NewMemDB(), nil, true, appOptions, baseapp.SetChainID("earth-membership-test"))
-	ctx := a.NewUncachedContext(true, cmtproto.Header{ChainID: "earth-membership-test"}).
+	ctx := a.NewUncachedContext(false, cmtproto.Header{ChainID: "earth-membership-test"}).
+		WithExecMode(sdk.ExecModeFinalize).
 		WithGasMeter(storetypes.NewGasMeter(10_000_000))
 
 	q := appMembershipQuerier{
@@ -60,6 +65,7 @@ func TestAppMembershipQuerierMetersGasAndRejectsBadAnchor(t *testing.T) {
 		shielded:   a.ShieldedKeeper,
 	}
 
+	maxPred := int64(100)
 	req := earthCustomQuery{
 		VerifyMembership: &verifyAppMembershipRequest{
 			AppScope:       []byte("round:1:ticket:1"),
@@ -67,7 +73,7 @@ func TestAppMembershipQuerierMetersGasAndRejectsBadAnchor(t *testing.T) {
 			Root:           make([]byte, 32),
 			Nullifier:      make([]byte, 32),
 			Proof:          []byte{1, 2, 3, 4},
-			MaxPredecessor: 100,
+			MaxPredecessor: &maxPred,
 		},
 	}
 	raw, err := json.Marshal(req)
@@ -81,4 +87,165 @@ func TestAppMembershipQuerierMetersGasAndRejectsBadAnchor(t *testing.T) {
 
 	gasAfter := ctx.GasMeter().GasConsumed()
 	require.Greater(t, gasAfter, gasBefore, "must consume UltraHonk verification gas upfront")
+}
+
+// TestAuditCHH1_VerifyMembershipGuards verifies CH-H1:
+//   - Read-only /smart/ query (ExecModeCheck) and ReCheckTx are rejected with 0 gas consumed.
+//   - Consensus gas floor MinMembershipVerifyGas applies even if params.ProofVerificationGas is lowered.
+//   - ExecModeFinalize enforces MaxPrivateActionsPerBlock via CountPrivateActions.
+//   - ExecModeSimulate meters gas and validates proof length without running CGo UltraHonk.
+func TestAuditCHH1_VerifyMembershipGuards(t *testing.T) {
+	appOptions := make(simtestutil.AppOptionsMap, 0)
+	appOptions[flags.FlagHome] = t.TempDir()
+
+	a := New(log.NewNopLogger(), dbm.NewMemDB(), nil, true, appOptions, baseapp.SetChainID("earth-membership-chh1"))
+	q := appMembershipQuerier{
+		personhood: a.PersonhoodKeeper,
+		shielded:   a.ShieldedKeeper,
+	}
+	caller := sdk.AccAddress([]byte("zoo_casino_contract_"))
+
+	req := earthCustomQuery{
+		VerifyMembership: &verifyAppMembershipRequest{
+			AppScope:  []byte("round:1:ticket:1"),
+			Signal:    []byte("test-signal"),
+			Root:      make([]byte, 32),
+			Nullifier: make([]byte, 32),
+			Proof:     make([]byte, shieldedtypes.ProofBytes),
+		},
+	}
+	raw, err := json.Marshal(req)
+	require.NoError(t, err)
+
+	// 1. Read-only /smart/ query (ExecModeCheck) & ExecModeReCheck rejected before gas/CGo.
+	for _, mode := range []sdk.ExecMode{sdk.ExecModeCheck, sdk.ExecModeReCheck} {
+		qCtx := a.NewUncachedContext(true, cmtproto.Header{ChainID: "earth-membership-chh1"}).
+			WithExecMode(mode).
+			WithGasMeter(storetypes.NewGasMeter(10_000_000))
+		_, err := q.HandleQuery(qCtx, caller, wasmvmtypes.QueryRequest{Custom: raw})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "only available during transaction execution")
+		require.Zero(t, qCtx.GasMeter().GasConsumed(), "must reject before touching gas/CGo")
+	}
+
+	// 2. Consensus gas floor: even if params.ProofVerificationGas is lowered to 1,
+	// VerifyMembership still charges at least MinMembershipVerifyGas.
+	finCtx := a.NewUncachedContext(false, cmtproto.Header{ChainID: "earth-membership-chh1"}).
+		WithExecMode(sdk.ExecModeFinalize).
+		WithGasMeter(storetypes.NewGasMeter(10_000_000))
+	params := shieldedtypes.DefaultParams()
+	params.ProofVerificationGas = 1
+	require.NoError(t, a.ShieldedKeeper.Params.Set(finCtx, params))
+	require.NoError(t, a.PersonhoodKeeper.Params.Set(finCtx, personhoodtypes.DefaultParams()))
+
+	_, err = q.HandleQuery(finCtx, caller, wasmvmtypes.QueryRequest{Custom: raw})
+	require.Error(t, err) // bad anchor
+	require.GreaterOrEqual(t, finCtx.GasMeter().GasConsumed(), MinMembershipVerifyGas,
+		"consensus gas floor must prevent governance from underpricing CGo verification")
+
+	// 3. Per-block proof cap enforced in ExecModeFinalize.
+	// Record an empty identity root anchor via EndBlocker so CheckMembership passes and reaches CountPrivateActions.
+	emptyRoot, err := a.PersonhoodKeeper.CurrentIdentityRoot(finCtx)
+	require.NoError(t, err)
+	require.NoError(t, a.PersonhoodKeeper.EndBlocker(finCtx))
+	req.VerifyMembership.Root = emptyRoot
+	rawValidRoot, err := json.Marshal(req)
+	require.NoError(t, err)
+
+	// Simulate skips CGo verification and succeeds with full gas charged.
+	simCtx := finCtx.WithExecMode(sdk.ExecModeSimulate).WithGasMeter(storetypes.NewGasMeter(10_000_000))
+	simOut, err := q.HandleQuery(simCtx, caller, wasmvmtypes.QueryRequest{Custom: rawValidRoot})
+	require.NoError(t, err, "Simulate must succeed without CGo when anchor and proof length are valid")
+	require.GreaterOrEqual(t, simCtx.GasMeter().GasConsumed(), MinMembershipVerifyGas)
+	var simResp verifyAppMembershipResponse
+	require.NoError(t, json.Unmarshal(simOut, &simResp))
+	require.True(t, simResp.Valid)
+
+	// Fill PrivateActionCount to MaxPrivateActionsPerBlock -> Finalize rejects with ErrBlockCap.
+	require.NoError(t, a.ShieldedKeeper.PrivateActionCount.Set(finCtx, uint64(params.MaxPrivateActionsPerBlock)))
+	finCtx2 := finCtx.WithGasMeter(storetypes.NewGasMeter(10_000_000))
+	_, err = q.HandleQuery(finCtx2, caller, wasmvmtypes.QueryRequest{Custom: rawValidRoot})
+	require.ErrorIs(t, err, shieldedtypes.ErrBlockCap)
+}
+
+// TestAuditCHH2_ZeroBoundsPreserved verifies CH-H2: explicit 0 for
+// max_activation / max_predecessor is preserved (nil defaults to NoBound).
+func TestAuditCHH2_ZeroBoundsPreserved(t *testing.T) {
+	var omitted verifyAppMembershipRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"app_scope":"YQ==","signal":"","root":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","nullifier":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","proof":"AQ=="}`), &omitted))
+	require.Nil(t, omitted.MaxActivation)
+	require.Nil(t, omitted.MaxPredecessor)
+
+	var explicitZero verifyAppMembershipRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"app_scope":"YQ==","signal":"","root":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","nullifier":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","proof":"AQ==","max_activation":0,"max_predecessor":0}`), &explicitZero))
+	require.NotNil(t, explicitZero.MaxActivation)
+	require.NotNil(t, explicitZero.MaxPredecessor)
+	require.Equal(t, int64(0), *explicitZero.MaxActivation)
+	require.Equal(t, int64(0), *explicitZero.MaxPredecessor)
+
+	// Negative bound must be rejected cleanly.
+	appOptions := make(simtestutil.AppOptionsMap, 0)
+	appOptions[flags.FlagHome] = t.TempDir()
+	a := New(log.NewNopLogger(), dbm.NewMemDB(), nil, true, appOptions, baseapp.SetChainID("earth-membership-chh2"))
+	ctx := a.NewUncachedContext(false, cmtproto.Header{ChainID: "earth-membership-chh2"}).
+		WithExecMode(sdk.ExecModeFinalize).
+		WithGasMeter(storetypes.NewGasMeter(10_000_000))
+	q := appMembershipQuerier{personhood: a.PersonhoodKeeper, shielded: a.ShieldedKeeper}
+	neg := int64(-1)
+	raw, err := json.Marshal(earthCustomQuery{
+		VerifyMembership: &verifyAppMembershipRequest{
+			AppScope:       []byte("s"),
+			Root:           make([]byte, 32),
+			Nullifier:      make([]byte, 32),
+			Proof:          []byte{1},
+			MaxPredecessor: &neg,
+		},
+	})
+	require.NoError(t, err)
+	_, err = q.HandleQuery(ctx, sdk.AccAddress([]byte("zoo_casino_contract_")), wasmvmtypes.QueryRequest{Custom: raw})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "non-negative")
+	_ = personhoodtypes.NoBound
+}
+
+// TestAuditCHL3_VaultQueryCanonicalizesBech32 verifies CH-L3: uppercase Bech32
+// contract addresses resolve to the canonical vault balance.
+func TestAuditCHL3_VaultQueryCanonicalizesBech32(t *testing.T) {
+	appOptions := make(simtestutil.AppOptionsMap, 0)
+	appOptions[flags.FlagHome] = t.TempDir()
+	a := New(log.NewNopLogger(), dbm.NewMemDB(), nil, true, appOptions, baseapp.SetChainID("earth-membership-chl3"))
+	ctx := a.NewUncachedContext(false, cmtproto.Header{ChainID: "earth-membership-chl3"})
+
+	contract := sdk.AccAddress([]byte("vault_contract_addr_"))
+	canon, err := a.ShieldedKeeper.AddressCodec().BytesToString(contract)
+	require.NoError(t, err)
+	require.NoError(t, a.ShieldedKeeper.CreditVault(ctx, canon, sdk.NewInt64Coin("uanml", 777)))
+
+	q := appMembershipQuerier{personhood: a.PersonhoodKeeper, shielded: a.ShieldedKeeper}
+	upper := strings.ToUpper(canon)
+
+	rawBal, err := json.Marshal(earthCustomQuery{
+		VaultBalance: &vaultBalanceQueryRequest{Contract: upper, Denom: "uanml"},
+	})
+	require.NoError(t, err)
+	out, err := q.HandleQuery(ctx, contract, wasmvmtypes.QueryRequest{Custom: rawBal})
+	require.NoError(t, err)
+	var balResp struct {
+		Amount wasmCoinJSON `json:"amount"`
+	}
+	require.NoError(t, json.Unmarshal(out, &balResp))
+	require.Equal(t, "777", balResp.Amount.Amount)
+
+	rawBals, err := json.Marshal(earthCustomQuery{
+		VaultBalances: &vaultBalancesQueryRequest{Contract: upper},
+	})
+	require.NoError(t, err)
+	out, err = q.HandleQuery(ctx, contract, wasmvmtypes.QueryRequest{Custom: rawBals})
+	require.NoError(t, err)
+	var balsResp struct {
+		Balances []wasmCoinJSON `json:"balances"`
+	}
+	require.NoError(t, json.Unmarshal(out, &balsResp))
+	require.Len(t, balsResp.Balances, 1)
+	require.Equal(t, "777", balsResp.Balances[0].Amount)
 }

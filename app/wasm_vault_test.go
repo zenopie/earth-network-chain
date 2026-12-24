@@ -369,7 +369,10 @@ func TestWasmShieldedAnmlEndToEnd(t *testing.T) {
 
 	// --- 5. Revert safety: private call with 400_000 uanml deposit to ContractB
 	// reverts because ContractB's owner is e.user (not WasmPrivateCallerAddress).
-	//   - CheckTx MUST reject it before mempool admission.
+	//   - Simulate MUST reject it before broadcast.
+	//   - CheckTx MUST skip untrusted Wasm execution (CH-C2: prevents free-CPU
+	//     replay DoS), accept the valid fee bundle, and spend its fee nullifiers
+	//     in checkState so a replay fails CheckTx immediately.
 	//   - FinalizeBlock MUST keep fee paid, leave ContractB's vault unchanged,
 	//     and atomically refund 400_000 uanml to refund_pc as a fresh shielded note!
 	// Note: steps 2-4 ran on an uncached scratch ctx above; commit a clean block
@@ -382,8 +385,13 @@ func TestWasmShieldedAnmlEndToEnd(t *testing.T) {
 	revMsg, revBundle, refundNote := e.buildPrivateExec(contractB, noopExec, anmlChange, 400_000, 1_000_000, txFee)
 	revTx := e.privateTx(revMsg)
 
+	_, _, simErr := e.app.Simulate(revTx)
+	require.Error(t, simErr, "reverting private contract call must fail Simulate")
+
 	chk := e.checkTx(revTx)
-	require.NotEqual(t, uint32(0), chk.Code, "reverting private contract call must fail CheckTx")
+	require.Equal(t, uint32(0), chk.Code, "CheckTx must skip untrusted Wasm execution and admit valid fee bundle: %s", chk.Log)
+	chkReplay := e.checkTx(revTx)
+	require.NotEqual(t, uint32(0), chkReplay.Code, "replaying the same tx in CheckTx must fail on spent nullifier in checkState")
 
 	res = e.run(revTx)
 	require.Equal(t, uint32(0), res.Code, "FinalizeBlock must commit refund tx so fee stays paid: %s", res.Log)

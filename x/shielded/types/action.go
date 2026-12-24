@@ -84,3 +84,17 @@ type PrivateActionExecutor interface {
 	// with what CheckPrivateAction prepared.
 	ExecutePrivateAction(ctx sdk.Context, msg PrivateMsg, prepared any) (any, error)
 }
+
+// CheckTxReserver is an optional interface a PrivateActionHandler may implement
+// to record action-level uniqueness keys (stake nullifiers, vote nullifiers,
+// claim nullifiers, bindings, idcs, handles, moved-out markers, removal
+// ballots) in checkState during CheckTx / ReCheckTx. Without this, conflicting
+// private txs carrying distinct fee bundles can all pass CheckTx, fill a
+// block's gas or action cap, and fail in FinalizeBlock without paying fees.
+//
+// ReserveInCheckTx runs in PrivateMsgDecorator only when ctx.IsCheckTx() &&
+// !simulate, after ExecutePrivateMsg (and skipped for actions that already
+// executed in ante).
+type CheckTxReserver interface {
+	ReserveInCheckTx(ctx sdk.Context, msg PrivateMsg, prepared any) error
+}

@@ -6,6 +6,7 @@ import (
 
 	"cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/cosmos-sdk/types/bech32"
 
 	"github.com/earth-network/earth/zk/merkle"
 	"github.com/earth-network/earth/zk/privacy"
@@ -96,6 +97,38 @@ func (gs GenesisState) Validate() error {
 		if t.In.IsNil() || t.Out.IsNil() || t.Out.IsNegative() || t.In.LT(t.Out) {
 			return fmt.Errorf("turnstile %q: need 0 <= out <= in", t.Denom)
 		}
+	}
+	vaultSeen := map[string]bool{}
+	wantPrefix := sdk.GetConfig().GetBech32AccountAddrPrefix()
+	for i, vb := range gs.VaultBalances {
+		if vb.Contract == "" || len(vb.Contract) > 128 {
+			return fmt.Errorf("vault_balances[%d]: invalid contract %q", i, vb.Contract)
+		}
+		hrp, bz, err := bech32.DecodeAndConvert(vb.Contract)
+		if err != nil {
+			return fmt.Errorf("vault_balances[%d]: invalid contract %q: %w", i, vb.Contract, err)
+		}
+		if hrp != wantPrefix {
+			return fmt.Errorf("vault_balances[%d]: contract %q prefix %q, want %q", i, vb.Contract, hrp, wantPrefix)
+		}
+		if len(bz) != 20 && len(bz) != 32 {
+			return fmt.Errorf("vault_balances[%d]: contract %q has %d-byte address", i, vb.Contract, len(bz))
+		}
+		canon, err := bech32.ConvertAndEncode(hrp, bz)
+		if err != nil || canon != vb.Contract {
+			return fmt.Errorf("vault_balances[%d]: contract %q is not canonical bech32", i, vb.Contract)
+		}
+		if err := sdk.ValidateDenom(vb.Denom); err != nil {
+			return fmt.Errorf("vault_balances[%d]: invalid denom %q: %w", i, vb.Denom, err)
+		}
+		if vb.Amount.IsNil() || !vb.Amount.IsPositive() {
+			return fmt.Errorf("vault_balances[%d]: amount for (%s, %s) must be positive", i, vb.Contract, vb.Denom)
+		}
+		key := vb.Contract + "\x00" + vb.Denom
+		if vaultSeen[key] {
+			return fmt.Errorf("vault_balances[%d]: duplicate entry for (%s, %s)", i, vb.Contract, vb.Denom)
+		}
+		vaultSeen[key] = true
 	}
 	return nil
 }

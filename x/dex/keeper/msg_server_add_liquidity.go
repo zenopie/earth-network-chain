@@ -222,15 +222,17 @@ func matchPair(a, b sdk.Coin, erthDenom, tokenDenom string) (erth, token sdk.Coi
 }
 
 // burnResidue clears an empty pool's leftover reserves and zeroes them.
-// Hub ERTH is burned; non-hub spoke tokens are routed to the community pool
-// when wired so bridged IBC assets are never destroyed.
+// Hub ERTH and shielded-only spoke tokens (e.g. uanml, which x/distribution
+// cannot hold under SendRestriction) are burned; other non-hub spoke tokens
+// are routed to the community pool when wired so bridged IBC assets are never
+// destroyed.
 func (k Keeper) burnResidue(ctx context.Context, pool *types.Pool) error {
 	burnCoins := sdk.NewCoins()
 	if pool.ReserveErth.IsPositive() {
 		burnCoins = burnCoins.Add(pool.ReserveErth)
 	}
 	if pool.ReserveToken.IsPositive() {
-		if k.communityPoolSink != nil && *k.communityPoolSink != nil {
+		if !k.isShieldedOnly(pool.ReserveToken.Denom) && k.communityPoolSink != nil && *k.communityPoolSink != nil {
 			if err := (*k.communityPoolSink)(ctx, sdk.NewCoins(pool.ReserveToken)); err != nil {
 				return err
 			}

@@ -88,6 +88,9 @@ func TestVintageSweepRetryAcrossBlocks(t *testing.T) {
 	has, err = k.GwTotals.Has(e.ctx(), key)
 	require.NoError(t, err)
 	require.False(t, has, "retried and dropped")
+	// All 260 books are retained (monotonic BookScale, CH-H4), so the retry
+	// pass spans two blocks (256 + 4), just like the initial pass.
+	e.next(5 * time.Second)
 	sweep, err = k.VintageSweep.Get(e.ctx())
 	require.NoError(t, err)
 	require.False(t, sweep.Active)

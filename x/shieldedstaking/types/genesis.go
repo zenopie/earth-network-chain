@@ -434,6 +434,7 @@ func (gs GenesisState) validateVintages() error {
 	}
 	supply := map[string]math.Int{}
 	seen := map[string]bool{}
+	supplied := map[string]bool{}
 	for _, vs := range gs.VintageSupplies {
 		key := fmt.Sprintf("%s/%d", vs.Validator, vs.Vintage)
 		if seen[key] {
@@ -446,8 +447,11 @@ func (gs GenesisState) validateVintages() error {
 		if err := ValidateVintage(vs.Vintage); err != nil {
 			return fmt.Errorf("vintage supply %s: %w", key, err)
 		}
-		if vs.Supply.IsNil() || !vs.Supply.IsPositive() {
+		if vs.Supply.IsNil() || vs.Supply.IsNegative() || (vs.Supply.IsZero() && vs.Scale == 0) {
 			return fmt.Errorf("vintage supply %s must be positive", key)
+		}
+		if vs.Supply.IsPositive() {
+			supplied[key] = true
 		}
 		vsc := vs.Scale
 		if vsc == 0 {
@@ -499,7 +503,7 @@ func (gs GenesisState) validateVintages() error {
 		if retired[key] {
 			return fmt.Errorf("retired vintage %s repeated", key)
 		}
-		if seen[key] {
+		if supplied[key] {
 			// Its booking would make a second held payout (audit 1, L6).
 			return fmt.Errorf("vintage %s is both supplied and retired", key)
 		}

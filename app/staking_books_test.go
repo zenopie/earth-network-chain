@@ -403,9 +403,9 @@ func TestOrphanBackingNotCaptured(t *testing.T) {
 
 	e.next(25 * time.Hour) // the epoch end settles the book
 	require.True(t, e.modDelegation(v).IsZero(), "the whole delegation went out with the last record")
-	has, err := e.app.ShieldedStakingKeeper.Validators.Has(e.ctx(), e.valoper(v))
+	vs, err := e.app.ShieldedStakingKeeper.Validators.Get(e.ctx(), e.valoper(v))
 	require.NoError(t, err)
-	require.False(t, has, "the book is gone")
+	require.True(t, vs.DerthSupply.IsZero() && vs.PendingDelegation.IsZero() && vs.PendingUndelegation.IsZero(), "the book is empty (retained for monotonic BookScale)")
 	var rec sstypes.UnbondRecord
 	require.NoError(t, e.app.ShieldedStakingKeeper.UnbondRecords.Walk(e.ctx(), nil,
 		func(_ collections.Pair[string, uint64], r sstypes.UnbondRecord) (bool, error) {
@@ -524,9 +524,9 @@ func TestOrphanDelegationToCommunityPool(t *testing.T) {
 		return false, nil
 	}))
 	require.Zero(t, n, "the orphan record was swept")
-	has, err := k.Validators.Has(e.ctx(), e.valoper(v))
+	vs, err = k.Validators.Get(e.ctx(), e.valoper(v))
 	require.NoError(t, err)
-	require.False(t, has)
+	require.True(t, vs.DerthSupply.IsZero() && vs.PendingDelegation.IsZero() && vs.PendingUndelegation.IsZero())
 	pool1, err := e.app.DistrKeeper.FeePool.Get(e.ctx())
 	require.NoError(t, err)
 	require.True(t, pool1.CommunityPool.AmountOf("uerth").Sub(pool0.CommunityPool.AmountOf("uerth")).GTE(math.LegacyNewDecFromInt(orphan)))

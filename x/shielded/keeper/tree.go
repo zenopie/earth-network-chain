@@ -129,6 +129,12 @@ func (k Keeper) appendNoteWithOut(ctx context.Context, cm, ciphertext, cv, outCi
 	return pos, nil
 }
 
+// CheckCapacity refuses before anything is written if n more notes would not
+// fit in the shielded note tree.
+func (k Keeper) CheckCapacity(ctx context.Context, n uint64) error {
+	return k.checkCapacity(ctx, n)
+}
+
 // checkCapacity refuses before anything is written if n more notes would not
 // fit, so a private tx never spends its inputs and then fails to append.
 func (k Keeper) checkCapacity(ctx context.Context, n uint64) error {

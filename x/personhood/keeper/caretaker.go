@@ -332,6 +332,23 @@ func (a moveCaretakerAction) VerifyPrivateAction(ctx context.Context, msg shield
 	return a.k.VerifyMove(ctx, msg.(*types.MsgMoveCaretaker).Move, prepared.(MoveStatement))
 }
 
+var _ shieldedtypes.CheckTxReserver = moveCaretakerAction{}
+
+func (a moveCaretakerAction) ReserveInCheckTx(ctx sdk.Context, msg shieldedtypes.PrivateMsg, _ any) error {
+	m := msg.(*types.MsgMoveCaretaker)
+	exp, err := a.k.CaretakerVotes.Get(ctx, m.Move.OldNullifier)
+	if err != nil {
+		return err
+	}
+	if err := a.k.CaretakerVotes.Remove(ctx, m.Move.OldNullifier); err != nil {
+		return err
+	}
+	if err := a.k.CaretakerVotes.Set(ctx, m.Move.NewNullifier, exp); err != nil {
+		return err
+	}
+	return a.k.CaretakerMovedOut.Set(ctx, m.Move.OldNullifier)
+}
+
 // ReleasedDenoms: a move only pays a fee.
 func (moveCaretakerAction) ReleasedDenoms(shieldedtypes.PrivateMsg) []string { return nil }
 

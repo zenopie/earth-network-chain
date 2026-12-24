@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	storetypes "cosmossdk.io/store/types"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	wasmvmtypes "github.com/CosmWasm/wasmvm/v3/types"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
@@ -13,6 +14,7 @@ import (
 	personhoodkeeper "github.com/earth-network/earth/x/personhood/keeper"
 	personhoodtypes "github.com/earth-network/earth/x/personhood/types"
 	shieldedkeeper "github.com/earth-network/earth/x/shielded/keeper"
+	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
 	"github.com/earth-network/earth/zk/privacy"
 )
 
@@ -20,6 +22,10 @@ const (
 	maxAppScopeBytes  = 256
 	maxAppSignalBytes = 1024
 	maxAppProofBytes  = 32 * 1024
+
+	// MinMembershipVerifyGas is the consensus minimum gas floor charged for
+	// VerifyMembership even if governance lowers params.ProofVerificationGas.
+	MinMembershipVerifyGas uint64 = shieldedtypes.DefaultProofVerificationGas
 )
 
 // earthCustomQuery is the JSON envelope CosmWasm contracts pass inside
@@ -58,8 +64,8 @@ type verifyAppMembershipRequest struct {
 	Root           []byte `json:"root"`
 	Nullifier      []byte `json:"nullifier"`
 	Proof          []byte `json:"proof"`
-	MaxActivation  int64  `json:"max_activation,omitempty"`
-	MaxPredecessor int64  `json:"max_predecessor,omitempty"`
+	MaxActivation  *int64 `json:"max_activation,omitempty"`
+	MaxPredecessor *int64 `json:"max_predecessor,omitempty"`
 }
 
 type verifyAppMembershipResponse struct {
@@ -114,10 +120,15 @@ func (q appMembershipQuerier) HandleQuery(
 	case envelope.VaultBalance != nil:
 		target := caller.String()
 		if envelope.VaultBalance.Contract != "" {
-			if _, err := q.shielded.AddressCodec().StringToBytes(envelope.VaultBalance.Contract); err != nil {
+			bz, err := q.shielded.AddressCodec().StringToBytes(envelope.VaultBalance.Contract)
+			if err != nil {
 				return nil, fmt.Errorf("invalid contract address: %w", err)
 			}
-			target = envelope.VaultBalance.Contract
+			canon, err := q.shielded.AddressCodec().BytesToString(bz)
+			if err != nil {
+				return nil, fmt.Errorf("invalid contract address: %w", err)
+			}
+			target = canon
 		}
 		if err := sdk.ValidateDenom(envelope.VaultBalance.Denom); err != nil {
 			return nil, fmt.Errorf("invalid denom: %w", err)
@@ -132,10 +143,15 @@ func (q appMembershipQuerier) HandleQuery(
 	case envelope.VaultBalances != nil:
 		target := caller.String()
 		if envelope.VaultBalances.Contract != "" {
-			if _, err := q.shielded.AddressCodec().StringToBytes(envelope.VaultBalances.Contract); err != nil {
+			bz, err := q.shielded.AddressCodec().StringToBytes(envelope.VaultBalances.Contract)
+			if err != nil {
 				return nil, fmt.Errorf("invalid contract address: %w", err)
 			}
-			target = envelope.VaultBalances.Contract
+			canon, err := q.shielded.AddressCodec().BytesToString(bz)
+			if err != nil {
+				return nil, fmt.Errorf("invalid contract address: %w", err)
+			}
+			target = canon
 		}
 		coins, err := q.shielded.GetAllVaultBalances(ctx, target)
 		if err != nil {
@@ -162,6 +178,15 @@ func (q appMembershipQuerier) handleVerifyMembership(
 	caller sdk.AccAddress,
 	req *verifyAppMembershipRequest,
 ) ([]byte, error) {
+	// CH-H1: Reject VerifyMembership in read-only /smart/ queries and CheckTx /
+	// ReCheckTx contexts so unauthenticated HTTP GETs cannot trigger CGo
+	// UltraHonk proof verifications. Contracts invoking VerifyMembership during
+	// transaction execution run in ExecModeFinalize or ExecModeSimulate.
+	mode := ctx.ExecMode()
+	if mode != sdk.ExecModeFinalize && mode != sdk.ExecModeSimulate {
+		return nil, fmt.Errorf("verify_membership is only available during transaction execution")
+	}
+
 	if len(req.AppScope) == 0 || len(req.AppScope) > maxAppScopeBytes {
 		return nil, fmt.Errorf("app_scope must be 1..%d bytes", maxAppScopeBytes)
 	}
@@ -177,14 +202,32 @@ func (q appMembershipQuerier) handleVerifyMembership(
 	if len(req.Proof) == 0 || len(req.Proof) > maxAppProofBytes {
 		return nil, fmt.Errorf("proof must be 1..%d bytes", maxAppProofBytes)
 	}
-	if req.MaxActivation < 0 || req.MaxPredecessor < 0 {
-		return nil, fmt.Errorf("max_activation and max_predecessor must be non-negative")
+
+	// CH-H2: Default omitted (nil) bounds to NoBound while preserving explicit 0
+	// (e.g., max_predecessor: 0 for fresh-registrant-only passports).
+	maxActivation := personhoodtypes.NoBound
+	if req.MaxActivation != nil {
+		if *req.MaxActivation < 0 {
+			return nil, fmt.Errorf("max_activation must be non-negative")
+		}
+		maxActivation = *req.MaxActivation
+	}
+	maxPredecessor := personhoodtypes.NoBound
+	if req.MaxPredecessor != nil {
+		if *req.MaxPredecessor < 0 {
+			return nil, fmt.Errorf("max_predecessor must be non-negative")
+		}
+		maxPredecessor = *req.MaxPredecessor
 	}
 
-	// Meter UltraHonk verification CPU cost upfront before touching CGo.
+	// Meter UltraHonk verification CPU cost upfront before touching CGo, with a
+	// consensus minimum gas floor so governance cannot underprice CGo proofs.
 	proofGas, _, err := q.shielded.PrivateGasPrices(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading private gas prices: %w", err)
+	}
+	if proofGas < MinMembershipVerifyGas {
+		proofGas = MinMembershipVerifyGas
 	}
 	ctx.GasMeter().ConsumeGas(proofGas, "earth_verify_app_membership")
 
@@ -201,14 +244,6 @@ func (q appMembershipQuerier) handleVerifyMembership(
 	scope := privacy.AppScope(callerStr, req.AppScope)
 	signal := privacy.AppSignal(ctx.ChainID(), callerStr, req.Signal)
 
-	maxActivation := req.MaxActivation
-	if maxActivation == 0 {
-		maxActivation = personhoodtypes.NoBound
-	}
-	maxPredecessor := req.MaxPredecessor
-	if maxPredecessor == 0 {
-		maxPredecessor = personhoodtypes.NoBound
-	}
 	st := personhoodkeeper.MembershipStatement{
 		Scope:           scope,
 		Signal:          signal,
@@ -217,8 +252,23 @@ func (q appMembershipQuerier) handleVerifyMembership(
 		MaxActivation:   maxActivation,
 		MaxPredecessor:  maxPredecessor,
 	}
-	if err := q.personhood.VerifyMembership(ctx, m, st); err != nil {
-		return nil, err
+
+	if mode == sdk.ExecModeFinalize {
+		// Count contract VerifyMembership proofs against the per-block proof cap
+		// so signed MsgExecuteContract cannot bypass max_private_actions_per_block.
+		if err := q.shielded.CountPrivateActions(ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()), 1); err != nil {
+			return nil, err
+		}
+		if err := q.personhood.VerifyMembership(ctx, m, st); err != nil {
+			return nil, err
+		}
+	} else {
+		// In Simulate, skip CGo UltraHonk verification (just as PrivateMsgDecorator
+		// does) to prevent unauthenticated /simulate CPU DoS while preserving
+		// exact gas estimation and proof-shape validation.
+		if err := shieldedtypes.CheckProofLength(req.Proof); err != nil {
+			return nil, err
+		}
 	}
 
 	scopeBytes := privacy.FieldBytes(scope)

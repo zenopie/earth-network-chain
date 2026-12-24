@@ -84,14 +84,6 @@ extern "C"
             auto vk = std::make_shared<VerificationKey>(
                 from_buffer<VerificationKey>(vk_bytes));
 
-            // Allocate the wrapper struct
-            auto *impl = new (std::nothrow) bb_vkey_impl();
-            if (impl == nullptr)
-            {
-                set_last_error("failed to allocate verification key wrapper");
-                return nullptr;
-            }
-
             if (vk->log_circuit_size >= 64)
             {
                 set_last_error("verification key log_circuit_size out of range");
@@ -102,6 +94,15 @@ extern "C"
                 set_last_error("verification key num_public_inputs out of range");
                 return nullptr;
             }
+
+            // Allocate the wrapper struct
+            auto *impl = new (std::nothrow) bb_vkey_impl();
+            if (impl == nullptr)
+            {
+                set_last_error("failed to allocate verification key wrapper");
+                return nullptr;
+            }
+
             impl->vk_bytes = std::move(vk_bytes);
             impl->vk = vk;
             impl->num_public_inputs = vk->num_public_inputs;

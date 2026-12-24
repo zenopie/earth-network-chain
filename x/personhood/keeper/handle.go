@@ -435,6 +435,28 @@ func (a handleAction) VerifyPrivateAction(ctx context.Context, msg shieldedtypes
 	return a.k.VerifyMembership(ctx, msg.(*types.MsgBindHandle).Membership, prepared.(MembershipStatement))
 }
 
+var (
+	_ shieldedtypes.CheckTxReserver = handleAction{}
+	_ shieldedtypes.CheckTxReserver = moveHandleAction{}
+)
+
+func (a handleAction) ReserveInCheckTx(ctx sdk.Context, msg shieldedtypes.PrivateMsg, _ any) error {
+	m := msg.(*types.MsgBindHandle)
+	if m.Handle == "" {
+		return nil
+	}
+	params, err := a.k.Params.Get(ctx)
+	if err != nil {
+		return err
+	}
+	expiresAt := ctx.BlockTime().Unix() + params.HandleLeaseSecondsOrDefault()
+	return a.k.Handles.Set(ctx, m.Handle, types.Handle{
+		Handle:    m.Handle,
+		Nullifier: m.Membership.Nullifier,
+		ExpiresAt: expiresAt,
+	})
+}
+
 // ReleasedDenoms: a handle bind only pays a fee.
 func (handleAction) ReleasedDenoms(shieldedtypes.PrivateMsg) []string { return nil }
 
@@ -552,6 +574,17 @@ func (a moveHandleAction) CheckPrivateAction(ctx context.Context, msg shieldedty
 
 func (a moveHandleAction) VerifyPrivateAction(ctx context.Context, msg shieldedtypes.PrivateMsg, prepared any) error {
 	return a.k.VerifyMove(ctx, msg.(*types.MsgMoveHandle).Move, prepared.(MoveStatement))
+}
+
+func (a moveHandleAction) ReserveInCheckTx(ctx sdk.Context, msg shieldedtypes.PrivateMsg, _ any) error {
+	m := msg.(*types.MsgMoveHandle)
+	if err := a.k.HandleByNf.Remove(ctx, m.Move.OldNullifier); err != nil {
+		return err
+	}
+	if err := a.k.HandleByNf.Set(ctx, m.Move.NewNullifier, m.Handle); err != nil {
+		return err
+	}
+	return a.k.HandleMovedOut.Set(ctx, m.Move.OldNullifier)
 }
 
 // ReleasedDenoms: a move only pays a fee.

@@ -57,10 +57,11 @@ const (
 // read by every top-level msg handler of the same tx) or by the gov module
 // wrapper for an EndBlock.
 type resultMeter struct {
-	endBlock  bool   // gov proposals in EndBlock: a total cap, no gas
-	relayOnly bool   // a tx of relay msgs only: gas, no byte cap
-	bytes     uint64 // msg-phase result bytes so far
-	charged   uint64 // gas already charged for them (tx only)
+	endBlock   bool   // gov proposals in EndBlock: a total cap, no gas
+	relayOnly  bool   // a tx of relay msgs only: gas, no byte cap
+	anteCapped bool   // MsgExecuteContractPrivate already capped/charged in ante
+	bytes      uint64 // msg-phase result bytes so far
+	charged    uint64 // gas already charged for them (tx only)
 }
 
 type resultMeterKey struct{}
@@ -195,8 +196,15 @@ func capResult(h baseapp.MsgServiceHandler) baseapp.MsgServiceHandler {
 		if err != nil {
 			return nil, truncateErr(err)
 		}
-		n := resultBytes(res)
 		m, _ := ctx.Value(resultMeterKey{}).(*resultMeter)
+		if m != nil && m.anteCapped {
+			// MsgExecuteContractPrivate already enforced resultcap byte limits
+			// and charged excess byte gas against its child wasm_gas_limit
+			// meter before committing ante state; never fail runMsgs after
+			// ante has already committed.
+			return res, nil
+		}
+		n := resultBytes(res)
 		inRelayTx := m != nil && !m.endBlock && m.relayOnly
 		if n > maxMsgResultBytes && !inRelayTx {
 			return nil, sdkerrors.ErrTxTooLarge.Wrapf("msg result is %d bytes, over the %d-byte limit", n, maxMsgResultBytes)

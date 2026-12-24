@@ -11,9 +11,11 @@ import (
 	wasmvmtypes "github.com/CosmWasm/wasmvm/v3/types"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	bankkeeper "github.com/cosmos/cosmos-sdk/x/bank/keeper"
 
+	"github.com/earth-network/earth/app/resultcap"
 	dexmodulekeeper "github.com/earth-network/earth/x/dex/keeper"
 	earthmodulekeeper "github.com/earth-network/earth/x/earth/keeper"
 	earthmoduletypes "github.com/earth-network/earth/x/earth/types"
@@ -58,6 +60,24 @@ func WasmPrivateCallerAddress() sdk.AccAddress {
 	return authtypes.NewModuleAddress(shieldedtypes.WasmPrivateCallerModuleName)
 }
 
+// privateWasmSimGasLimitKey carries the node's [wasm] simulation_gas_limit
+// from the private ante decorator into wasmPrivateActionHandler during Simulate.
+type privateWasmSimGasLimitKey struct{}
+
+func withPrivateWasmSimGasLimit(ctx sdk.Context, limit uint64) sdk.Context {
+	return ctx.WithValue(privateWasmSimGasLimitKey{}, limit)
+}
+
+func privateWasmSimGasLimitOf(ctx sdk.Context, fallback uint64) uint64 {
+	if v, ok := ctx.Value(privateWasmSimGasLimitKey{}).(uint64); ok && v > 0 {
+		return v
+	}
+	if fallback > 0 {
+		return fallback
+	}
+	return DefaultSimulationGasLimit
+}
+
 // preparedPrivateWasm is carried from CheckPrivateAction to ExecutePrivateAction.
 type preparedPrivateWasm struct {
 	contractAddr sdk.AccAddress
@@ -67,8 +87,9 @@ type preparedPrivateWasm struct {
 // wasmPrivateActionHandler implements x/shielded's PrivateActionHandler and
 // PrivateActionExecutor for MsgExecuteContractPrivate.
 type wasmPrivateActionHandler struct {
-	shielded shieldedkeeper.Keeper
-	wasm     *wasmkeeper.Keeper
+	shielded    shieldedkeeper.Keeper
+	wasm        *wasmkeeper.Keeper
+	simGasLimit uint64
 }
 
 var (
@@ -76,12 +97,40 @@ var (
 	_ shieldedtypes.PrivateActionExecutor = wasmPrivateActionHandler{}
 )
 
-func (h wasmPrivateActionHandler) PrivateActionGas(_ context.Context, msg shieldedtypes.PrivateMsg) (uint64, error) {
+func refundNoteCount(rem []shieldedtypes.Remainder) (uint64, error) {
+	var count uint64
+	for _, r := range rem {
+		vals, err := shieldedtypes.SplitNoteValues(math.NewIntFromUint64(r.Amount))
+		if err != nil {
+			return 0, errorsmod.Wrapf(shieldedtypes.ErrInvalidNote, "%s: %v", r.Denom, err)
+		}
+		count += uint64(len(vals))
+	}
+	return count, nil
+}
+
+func (h wasmPrivateActionHandler) PrivateActionGas(ctx context.Context, msg shieldedtypes.PrivateMsg) (uint64, error) {
 	m, ok := msg.(*shieldedtypes.MsgExecuteContractPrivate)
 	if !ok {
 		return 0, shieldedtypes.ErrInvalidVaultAction.Wrapf("unexpected msg type %T", msg)
 	}
-	return shieldedtypes.BasePrivateWasmGas + m.WasmGasLimit, nil
+	rem, err := shieldedtypes.Remainders(m)
+	if err != nil {
+		return 0, err
+	}
+	refundNotes, err := refundNoteCount(rem)
+	if err != nil {
+		return 0, err
+	}
+	var refundGas uint64
+	if refundNotes > 0 {
+		_, noteGas, err := h.shielded.PrivateGasPrices(ctx)
+		if err != nil {
+			return 0, err
+		}
+		refundGas = noteGas * refundNotes
+	}
+	return shieldedtypes.BasePrivateWasmGas + m.WasmGasLimit + refundGas, nil
 }
 
 func (h wasmPrivateActionHandler) ReleasedDenoms(msg shieldedtypes.PrivateMsg) []string {
@@ -114,12 +163,19 @@ func (h wasmPrivateActionHandler) CheckPrivateAction(ctx context.Context, msg sh
 		return nil, err
 	}
 	for _, r := range rem {
-		if h.shielded.IsPoolLocked(r.Denom) {
+		if h.shielded.IsPoolLocked(r.Denom) || h.shielded.IsExcludedAsset(r.Denom) {
 			return nil, shieldedtypes.ErrSendRestricted.Wrapf("%s leaves the pool only through its module's withdrawal", r.Denom)
 		}
 	}
-	if len(rem) > 0 {
+	refundNotes, err := refundNoteCount(rem)
+	if err != nil {
+		return nil, err
+	}
+	if refundNotes > 0 {
 		if err := h.shielded.CheckMint(ctx, m.RefundPc, m.RefundCiphertext); err != nil {
+			return nil, err
+		}
+		if err := h.shielded.CheckCapacity(ctx, uint64(shieldedtypes.ActionCount(m))+refundNotes); err != nil {
 			return nil, err
 		}
 	}
@@ -139,15 +195,21 @@ func (h wasmPrivateActionHandler) ExecutesInAnte(shieldedtypes.PrivateMsg) bool 
 // ExecutePrivateAction runs contract execution atomically after the bundle's
 // notes are spent and the fee is paid:
 //
-//   - Releases all remainder coins into wasm_vault and credits contractAddr.
-//   - Runs WasmKeeper.Execute inside a CacheContext with a strict gas meter
-//     bounded to msg.WasmGasLimit and vault_deposit set to the released coins.
-//   - On success: commits the CacheContext and returns contract data.
-//   - On failure in CheckTx / ReCheckTx / Simulate: returns the error so invalid
-//     or reverting calls are rejected cleanly before entering a block.
+//   - In CheckTx / ReCheckTx: skips untrusted Wasm execution so reverting
+//     contracts cannot burn free CPU in CheckTx or re-execute on every block
+//     during ReCheckTx (fee nullifiers are already spent in checkState).
+//   - In Simulate / FinalizeBlock: releases remainder coins into wasm_vault,
+//     credits contractAddr, and runs WasmKeeper.Execute inside a CacheContext
+//     with an isolated resultMeter and strict gas meter bounded to
+//     msg.WasmGasLimit (capped by [wasm] simulation_gas_limit in Simulate).
+//   - Before committing write(): enforces resultcap byte limits and excess byte
+//     gas surcharge against execCtx.GasMeter(), converting any breach or OOG
+//     into execErr so FinalizeBlock rolls back cleanly and refunds deposits.
+//   - On failure in Simulate: returns execErr so callers get pre-flight errors.
 //   - On failure in FinalizeBlock: rolls back all contract state writes, keeps
-//     the uerth fee paid (preventing free-CPU DoS), and atomically refunds
-//     every deposited coin back to msg.RefundPc as a fresh shielded note.
+//     the uerth fee paid (preventing free-CPU DoS), truncates the error text,
+//     and atomically refunds every deposited coin back to msg.RefundPc as a
+//     fresh shielded note.
 func (h wasmPrivateActionHandler) ExecutePrivateAction(
 	ctx sdk.Context,
 	msg shieldedtypes.PrivateMsg,
@@ -171,6 +233,21 @@ func (h wasmPrivateActionHandler) ExecutePrivateAction(
 		bundlePos = positions[0]
 	}
 
+	// CH-C2: Never execute untrusted Wasm in CheckTx / ReCheckTx. Bundle proofs,
+	// contract existence, remainder invariants, and fee nullifier spending in
+	// checkState are already verified; defer Wasm execution to FinalizeBlock.
+	// Note: check ExecMode explicitly because Cosmos SDK Simulate sets both
+	// IsCheckTx()==true and ExecMode()==ExecModeSimulate.
+	if ctx.ExecMode() == sdk.ExecModeCheck || ctx.ExecMode() == sdk.ExecModeReCheck {
+		if rm, ok := ctx.Value(resultMeterKey{}).(*resultMeter); ok && rm != nil {
+			rm.anteCapped = true
+		}
+		return &shieldedtypes.MsgExecuteContractPrivateResponse{
+			Positions: bundlePos,
+			Refunded:  false,
+		}, nil
+	}
+
 	contractStr := m.Contract
 	deposited := make(sdk.Coins, 0, len(p.remainders))
 	for _, r := range p.remainders {
@@ -185,31 +262,51 @@ func (h wasmPrivateActionHandler) ExecutePrivateAction(
 	}
 	deposited = deposited.Sort()
 
+	wasmGasLimit := m.WasmGasLimit
+	if ctx.ExecMode() == sdk.ExecModeSimulate {
+		simLimit := privateWasmSimGasLimitOf(ctx, h.simGasLimit)
+		if wasmGasLimit > simLimit {
+			wasmGasLimit = simLimit
+		}
+	}
+
 	execCtx, write := ctx.CacheContext()
 	execCtx = shieldedkeeper.WithoutAuthorization(execCtx)
-	execCtx = execCtx.WithGasMeter(storetypes.NewGasMeter(m.WasmGasLimit))
+	execCtx = execCtx.WithGasMeter(storetypes.NewGasMeter(wasmGasLimit))
+	// Isolate a fresh child resultMeter and mark nestedMsgKey so reverted
+	// CosmosMsg::Any submessages cannot corrupt the parent tx's resultMeter
+	// and nested errors are truncated cleanly.
+	execCtx = execCtx.WithValue(resultMeterKey{}, &resultMeter{})
+	execCtx = execCtx.WithValue(nestedMsgKey{}, true)
 	execCtx = withVaultDeposit(execCtx, contractStr, deposited)
 
 	data, execErr := h.safeExecute(execCtx, p.contractAddr, WasmPrivateCallerAddress(), m.Msg)
 	if execErr == nil {
-		write()
-		if len(deposited) > 0 {
-			ctx.EventManager().EmitEvent(sdk.NewEvent(
-				shieldedtypes.EventTypeVaultDeposit,
-				sdk.NewAttribute(shieldedtypes.AttributeKeyContract, contractStr),
-				sdk.NewAttribute(shieldedtypes.AttributeKeyAmount, deposited.String()),
-			))
-		}
-		return &shieldedtypes.MsgExecuteContractPrivateResponse{
+		resp := &shieldedtypes.MsgExecuteContractPrivateResponse{
 			Data:      data,
 			Positions: bundlePos,
 			Refunded:  false,
-		}, nil
+		}
+		execErr = h.checkPrivateWasmResultCap(execCtx, resp, contractStr, deposited)
+		if execErr == nil {
+			write()
+			if len(deposited) > 0 {
+				ctx.EventManager().EmitEvent(sdk.NewEvent(
+					shieldedtypes.EventTypeVaultDeposit,
+					sdk.NewAttribute(shieldedtypes.AttributeKeyContract, contractStr),
+					sdk.NewAttribute(shieldedtypes.AttributeKeyAmount, deposited.String()),
+				))
+			}
+			if rm, ok := ctx.Value(resultMeterKey{}).(*resultMeter); ok && rm != nil {
+				rm.anteCapped = true
+			}
+			return resp, nil
+		}
 	}
 
-	// Reject reverting calls in CheckTx/Simulate before they reach a block.
+	// Reject reverting calls in Simulate before they reach a block.
 	if ctx.ExecMode() != sdk.ExecModeFinalize {
-		return nil, execErr
+		return nil, truncateErr(execErr)
 	}
 
 	// In FinalizeBlock, contract state writes were discarded with execCtx;
@@ -227,13 +324,62 @@ func (h wasmPrivateActionHandler) ExecutePrivateAction(
 		shieldedtypes.EventTypeVaultRefund,
 		sdk.NewAttribute(shieldedtypes.AttributeKeyContract, contractStr),
 		sdk.NewAttribute(shieldedtypes.AttributeKeyAmount, deposited.String()),
-		sdk.NewAttribute(shieldedtypes.AttributeKeyError, execErr.Error()),
+		sdk.NewAttribute(shieldedtypes.AttributeKeyError, truncateText(execErr.Error())),
 	))
+	if rm, ok := ctx.Value(resultMeterKey{}).(*resultMeter); ok && rm != nil {
+		rm.anteCapped = true
+	}
 	return &shieldedtypes.MsgExecuteContractPrivateResponse{
 		Positions:       bundlePos,
 		Refunded:        true,
 		RefundPositions: refundPos,
 	}, nil
+}
+
+// checkPrivateWasmResultCap enforces resultcap byte limits and excess byte gas
+// surcharge on the contract's emitted events and response payload BEFORE
+// write() commits state. Any breach or out-of-gas panic is returned as an
+// error so FinalizeBlock rolls back cleanly and refunds deposited funds.
+func (h wasmPrivateActionHandler) checkPrivateWasmResultCap(
+	execCtx sdk.Context,
+	resp *shieldedtypes.MsgExecuteContractPrivateResponse,
+	contractStr string,
+	deposited sdk.Coins,
+) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if oog, ok := r.(storetypes.ErrorOutOfGas); ok {
+				err = shieldedtypes.ErrInvalidVaultAction.Wrapf("out of wasm gas: %s", oog.Descriptor)
+				return
+			}
+			panic(r)
+		}
+	}()
+
+	n := eventBytes(execCtx.EventManager().Events().ToABCIEvents())
+	if len(deposited) > 0 {
+		depEv := sdk.NewEvent(
+			shieldedtypes.EventTypeVaultDeposit,
+			sdk.NewAttribute(shieldedtypes.AttributeKeyContract, contractStr),
+			sdk.NewAttribute(shieldedtypes.AttributeKeyAmount, deposited.String()),
+		)
+		n += eventBytes(sdk.Events{depEv}.ToABCIEvents())
+	}
+	if anyResp, aerr := codectypes.NewAnyWithValue(resp); aerr == nil {
+		n += resultcap.ResponseByteWeight*uint64(anyResp.Size()) + resultEventOverhead
+	} else {
+		n += resultcap.ResponseByteWeight*uint64(resp.Size()) + resultEventOverhead
+	}
+	n += resultMsgOverhead
+
+	if n > maxMsgResultBytes {
+		return sdkerrors.ErrTxTooLarge.Wrapf("private contract result is %d bytes, over the %d-byte limit", n, maxMsgResultBytes)
+	}
+	if n > resultFreeBytes {
+		owed := (n - resultFreeBytes) * resultGasPerByte
+		execCtx.GasMeter().ConsumeGas(owed, "tx result bytes")
+	}
+	return nil
 }
 
 // safeExecute invokes wasmd.Execute and converts ErrorOutOfGas panics from the
@@ -423,6 +569,9 @@ func (m earthCustomMessenger) handleTransferVault(
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if err := m.bank.IsSendEnabledCoins(ctx, coin); err != nil {
+		return nil, nil, nil, err
+	}
 	toBz, err := m.shielded.AddressCodec().StringToBytes(req.ToContract)
 	if err != nil {
 		return nil, nil, nil, shieldedtypes.ErrInvalidVaultAction.Wrapf("invalid to_contract: %v", err)
@@ -501,6 +650,9 @@ func (m earthCustomMessenger) handleSwapVault(
 	if !ok || minOut.IsNegative() {
 		return nil, nil, nil, shieldedtypes.ErrInvalidVaultAction.Wrapf("invalid min_amount_out %q", req.MinAmountOut)
 	}
+	if err := m.bank.IsSendEnabledCoins(ctx, coinIn, sdk.NewCoin(req.DenomOut, math.ZeroInt())); err != nil {
+		return nil, nil, nil, err
+	}
 
 	contractStr := contractAddr.String()
 	if err := m.shielded.DebitVault(ctx, contractStr, coinIn); err != nil {
@@ -550,6 +702,9 @@ func (m earthCustomMessenger) handleDepositToVault(
 ) ([]sdk.Event, [][]byte, [][]*codectypes.Any, error) {
 	coin, err := parsePositiveCoin(req.Denom, req.Amount)
 	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := m.bank.IsSendEnabledCoins(ctx, coin); err != nil {
 		return nil, nil, nil, err
 	}
 	depCtx := m.shielded.VaultDepositContext(ctx)

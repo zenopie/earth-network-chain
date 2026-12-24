@@ -7,6 +7,7 @@ import (
 	errorsmod "cosmossdk.io/errors"
 
 	"github.com/earth-network/earth/x/shielded/types"
+	"github.com/earth-network/earth/zk/ultrahonk"
 )
 
 type msgServer struct {
@@ -40,6 +41,11 @@ func (k msgServer) UpdateParams(ctx context.Context, req *types.MsgUpdateParams)
 	}
 	if err := req.Params.Validate(); err != nil {
 		return nil, err
+	}
+	for name, vk := range req.Params.VerifyingKeys {
+		if err := ultrahonk.ValidateVerificationKey(vk); err != nil {
+			return nil, errorsmod.Wrapf(types.ErrInvalidBundle, "invalid verifying key %q: %v", name, err)
+		}
 	}
 	if err := k.Params.Set(ctx, req.Params); err != nil {
 		return nil, err

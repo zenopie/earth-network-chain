@@ -226,6 +226,13 @@ func (a proposeRemovalAction) VerifyPrivateAction(ctx context.Context, msg shiel
 	return verify(a.k, ctx, msg.(*types.MsgProposeRemoval).Membership, prepared)
 }
 
+var _ shieldedtypes.CheckTxReserver = proposeRemovalAction{}
+
+func (a proposeRemovalAction) ReserveInCheckTx(ctx sdk.Context, msg shieldedtypes.PrivateMsg, _ any) error {
+	m := msg.(*types.MsgProposeRemoval)
+	return a.k.RemovalBallots.Set(ctx, m.OptionId, types.RemovalBallot{OptionId: m.OptionId})
+}
+
 // --- MsgVoteRemoval ------------------------------------------------------
 
 type voteRemovalAction struct{ k Keeper }

@@ -84,6 +84,9 @@ func ParseCert(der []byte) (*Cert, error) {
 	if !input.ReadASN1(&cert, cbasn1.SEQUENCE) {
 		return nil, errors.New("x509: bad outer SEQUENCE")
 	}
+	if !input.Empty() {
+		return nil, errors.New("x509: trailing bytes after certificate")
+	}
 	var tbs cryptobyte.String
 	if !cert.ReadASN1Element(&tbs, cbasn1.SEQUENCE) { // keep tag+len: this is what's signed
 		return nil, errors.New("x509: bad tbsCertificate")
@@ -102,6 +105,9 @@ func ParseCert(der []byte) (*Cert, error) {
 	var sigBits asn1.BitString
 	if !cert.ReadASN1BitString(&sigBits) {
 		return nil, errors.New("x509: bad signatureValue")
+	}
+	if !cert.Empty() {
+		return nil, errors.New("x509: trailing bytes inside certificate")
 	}
 
 	// --- inside tbsCertificate ---

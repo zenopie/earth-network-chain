@@ -193,9 +193,10 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 		ante.NewValidateMemoDecorator(options.AccountKeeper),
 		ante.NewConsumeGasForTxSizeDecorator(options.AccountKeeper),
 		// Install wasmd's per-tx context (CountTX, GasRegister, TxContracts)
-		// strictly for MsgExecuteContractPrivate, leaving gas on every other
-		// private msg completely unchanged.
+		// and simulation gas cap strictly for MsgExecuteContractPrivate,
+		// leaving gas on every other private msg completely unchanged.
 		privateWasmAnteDecorator{
+			simGasLimit: *SimulationGasLimit(*options.WasmNodeConfig),
 			chain: sdk.ChainAnteDecorators(
 				wasmkeeper.NewCountTXDecorator(options.TXCounterStoreService),
 				wasmkeeper.NewGasRegisterDecorator(options.WasmKeeper.GetGasRegister()),
@@ -211,13 +212,17 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 // private tx carries MsgExecuteContractPrivate, so non-wasm private txs pay
 // zero extra gas.
 type privateWasmAnteDecorator struct {
-	chain sdk.AnteHandler
+	simGasLimit uint64
+	chain       sdk.AnteHandler
 }
 
 func (d privateWasmAnteDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool, next sdk.AnteHandler) (sdk.Context, error) {
 	msgs := tx.GetMsgs()
 	if len(msgs) == 1 {
 		if _, ok := msgs[0].(*shieldedtypes.MsgExecuteContractPrivate); ok {
+			if simulate && d.simGasLimit > 0 {
+				ctx = withPrivateWasmSimGasLimit(ctx, d.simGasLimit)
+			}
 			var err error
 			ctx, err = d.chain(ctx, tx, simulate)
 			if err != nil {

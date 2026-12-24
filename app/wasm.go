@@ -360,8 +360,9 @@ func (app *App) registerWasmKeeper(appOpts servertypes.AppOptions) error {
 	app.ShieldedKeeper.RegisterPrivateAction(
 		shieldedmoduletypes.TypeMsgExecuteContractPrivate,
 		wasmPrivateActionHandler{
-			shielded: app.ShieldedKeeper,
-			wasm:     &app.WasmKeeper,
+			shielded:    app.ShieldedKeeper,
+			wasm:        &app.WasmKeeper,
+			simGasLimit: *SimulationGasLimit(nodeConfig),
 		},
 	)
 

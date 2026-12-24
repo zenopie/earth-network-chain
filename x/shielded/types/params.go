@@ -162,9 +162,10 @@ func (p Params) PrivateMsgGas(bundles []*Bundle) uint64 {
 }
 
 // PrivateGasCeilingFactor bounds a private tx's gas_limit to this multiple of
-// the gas it uses (audit 6 A-L1). Wallets declare the simulated gas plus 10%;
-// the factor leaves room for a fixed limit per tx kind.
-const PrivateGasCeilingFactor = 5
+// the gas it uses (audit 6 A-L1). Wallets declare the simulated gas plus 10%
+// (or a fixed 10M estimate for 2-action sends using ~4.73M gas); factor 3
+// leaves room for that while tightening zero-fee block-gas stuffing vs 5.
+const PrivateGasCeilingFactor = 3
 
 // PrivateGasCeiling is the most gas_limit a private tx that used `used` gas
 // may declare: PrivateGasCeilingFactor x used.

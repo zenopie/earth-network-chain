@@ -108,6 +108,12 @@ func Verify(vk, proof []byte, publicInputs [][]byte) (bool, error) {
 	return v.VerifyWithBytes(p, publicInputs)
 }
 
+// ValidateVerificationKey validates that vk parses as a well-formed
+// Barretenberg UltraHonk verification key.
+func ValidateVerificationKey(vk []byte) error {
+	return bb.ValidateVerificationKeyBytes(vk, 0)
+}
+
 // VerifyRaw is like Verify but takes the public inputs as one concatenated
 // buffer of 32-byte big-endian field elements (the layout of bb's
 // `public_inputs` file).

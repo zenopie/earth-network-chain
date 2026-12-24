@@ -201,22 +201,29 @@ func (k Keeper) retirePolShares(ctx context.Context, b types.PolBurn, slice math
 	if b.BurnToken {
 		burnToken = outToken
 	} else if outToken.Amount.IsPositive() {
+		swapped := false
 		if pool.ReserveErth.Amount.IsPositive() && pool.ReserveToken.Amount.IsPositive() {
 			fee, err := k.CurrentSwapFee(ctx)
 			if err != nil {
 				return sdk.Coin{}, sdk.Coin{}, err
 			}
 			hop := swapTokenForHub(pool.ReserveErth.Amount, pool.ReserveToken.Amount, outToken.Amount, fee)
-			pool.ReserveErth = sdk.NewCoin(pool.ReserveErth.Denom, hop.newReserveErth)
-			pool.ReserveToken = sdk.NewCoin(pool.ReserveToken.Denom, hop.newReserveToken)
-			buybackBurn := hop.amountOut.Add(hop.burnErth)
-			burnErth = burnErth.Add(sdk.NewCoin(pool.ReserveErth.Denom, buybackBurn))
-		} else if k.communityPoolSink != nil && *k.communityPoolSink != nil {
-			if err := (*k.communityPoolSink)(ctx, sdk.NewCoins(outToken)); err != nil {
-				return sdk.Coin{}, sdk.Coin{}, err
+			if hop.volumeErth.IsPositive() {
+				pool.ReserveErth = sdk.NewCoin(pool.ReserveErth.Denom, hop.newReserveErth)
+				pool.ReserveToken = sdk.NewCoin(pool.ReserveToken.Denom, hop.newReserveToken)
+				buybackBurn := hop.amountOut.Add(hop.burnErth)
+				burnErth = burnErth.Add(sdk.NewCoin(pool.ReserveErth.Denom, buybackBurn))
+				swapped = true
 			}
-		} else {
-			burnToken = outToken
+		}
+		if !swapped {
+			if !k.isShieldedOnly(outToken.Denom) && k.communityPoolSink != nil && *k.communityPoolSink != nil {
+				if err := (*k.communityPoolSink)(ctx, sdk.NewCoins(outToken)); err != nil {
+					return sdk.Coin{}, sdk.Coin{}, err
+				}
+			} else {
+				burnToken = outToken
+			}
 		}
 	}
 

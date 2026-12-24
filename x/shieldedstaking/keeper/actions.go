@@ -256,6 +256,34 @@ func (h ActionHandler) VerifyPrivateAction(ctx context.Context, msg shieldedtype
 	return nil
 }
 
+var _ shieldedtypes.CheckTxReserver = ActionHandler{}
+
+// ReserveInCheckTx records action-level uniqueness keys in checkState for
+// non-ante staking actions (MsgRestake, MsgUndelegate, MsgCheckIn,
+// MsgStakeVote) so conflicting txs carrying distinct fee bundles are rejected
+// immediately in CheckTx (CH-H6).
+func (h ActionHandler) ReserveInCheckTx(ctx sdk.Context, msg shieldedtypes.PrivateMsg, _ any) error {
+	if h.ExecutesInAnte(msg) {
+		return nil
+	}
+	if m, ok := msg.(*types.MsgStakeVote); ok {
+		for _, vnf := range m.VoteNullifiers {
+			if err := h.k.UsedVoteNullifiers.Set(ctx, collections.Join(m.ProposalId, vnf)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if sm, ok := msg.(types.StakeMsg); ok {
+		for _, nf := range sm.StakeProofOf().SpentNullifiers() {
+			if err := h.k.StakeNullifiers.Set(ctx, nf, 0); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // authorized is the handlers' gate: the ante checked this very msg's action
 // and executed its bundles in this tx. Returns ctx on an infinite meter.
 func (k Keeper) authorized(ctx context.Context, msg shieldedtypes.PrivateMsg) (sdk.Context, error) {
