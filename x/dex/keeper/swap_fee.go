@@ -127,6 +127,16 @@ func (k Keeper) unscaledTotalVolume(ctx context.Context, idx math.Int) (math.Int
 // the volume index forward identically to AdvanceVolumeIndex, so queries,
 // simulations, and the day's first swap all agree to the exact uerth.
 func (k Keeper) effectiveFeeVolume(ctx context.Context) (math.Int, error) {
+	if rebasing, err := k.isRebasing(ctx); err != nil {
+		return math.Int{}, err
+	} else if rebasing {
+		v, err := k.DailyFeeVolume.Get(ctx)
+		if errors.Is(err, collections.ErrNotFound) {
+			return math.ZeroInt(), nil
+		}
+		return v, err
+	}
+
 	day := dayOf(sdk.UnwrapSDKContext(ctx).BlockTime())
 	last, err := k.VolumeIndexDay.Get(ctx)
 	if err != nil {
