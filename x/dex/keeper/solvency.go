@@ -180,6 +180,9 @@ func (k Keeper) checkErthSolvency(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if pending.IsNegative() {
+		return types.ErrInvariantBroken.Wrapf("pending lp rewards is negative: %s", pending)
+	}
 	owed := pools.Add(auction).Add(pending)
 
 	held := k.bankKeeper.GetBalance(ctx, authtypes.NewModuleAddress(types.ModuleName), hub).Amount

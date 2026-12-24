@@ -99,6 +99,8 @@ func TestGenesisVintages(t *testing.T) {
 		"held with pc":         func(g *GenesisState) { g.UnbondPayouts[0].Pc = privacy.FieldBytes(privacy.U64(1)) },
 		"bad move vintage":     func(g *GenesisState) { g.Moves = []Move{{Vintage: 7}} },
 		"supplied and retired": func(g *GenesisState) { g.RetiredVintages[0].Vintage = 202611 }, // audit 1, L6
+		"book scale 10^19":     func(g *GenesisState) { g.Validators[0].Scale = 10_000_000_000_000_000_000 },
+		"vintage scale 10^19":  func(g *GenesisState) { g.VintageSupplies[0].Scale = 10_000_000_000_000_000_000 },
 	} {
 		g := base()
 		mutate(g)

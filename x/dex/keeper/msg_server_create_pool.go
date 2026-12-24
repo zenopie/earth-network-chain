@@ -124,6 +124,13 @@ func (k msgServer) CreatePool(ctx context.Context, msg *types.MsgCreatePool) (*t
 	if err := k.initPoolLpIndex(ctx, poolID); err != nil {
 		return nil, err
 	}
+	if curEpoch, err := k.getVolumeRebaseEpoch(ctx); err != nil {
+		return nil, err
+	} else if curEpoch > 0 {
+		if err := k.PoolVolumeEpoch.Set(ctx, poolID, curEpoch); err != nil {
+			return nil, err
+		}
+	}
 
 	sdk.UnwrapSDKContext(ctx).EventManager().EmitEvent(
 		sdk.NewEvent(

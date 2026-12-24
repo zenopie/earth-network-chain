@@ -1,8 +1,10 @@
 package keeper
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
+	"sync"
 
 	"cosmossdk.io/collections"
 	"cosmossdk.io/core/address"
@@ -15,6 +17,41 @@ import (
 	"github.com/earth-network/earth/x/shielded/types"
 	"github.com/earth-network/earth/zk/ultrahonk"
 )
+
+// blockProofCounter tracks contract VerifyMembership proofs executed in the
+// current block. Because wasmd's QueryHandler.Query discards its CacheContext
+// (so KVStore writes inside custom queries do not persist), this counter lives
+// on a shared pointer across Keeper value copies and resets whenever
+// (height, headerHash) changes or EndBlocker completes.
+type blockProofCounter struct {
+	mu     sync.Mutex
+	height int64
+	hash   []byte
+	count  uint64
+}
+
+func (c *blockProofCounter) get(height int64, hash []byte) uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.height != height || !bytes.Equal(c.hash, hash) {
+		return 0
+	}
+	return c.count
+}
+
+func (c *blockProofCounter) reset() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.height = -1
+	c.hash = nil
+	c.count = 0
+}
 
 // Keeper is the shielded pool: the note tree, the spent set, the root
 // history, the asset registry and per-asset turnstiles, plus the pool's coins
@@ -35,6 +72,9 @@ type Keeper struct {
 	// checkTxProofs remembers proofs that verified in CheckTx (never
 	// consulted in a block). See ultrahonk.VerifiedCache.
 	checkTxProofs *ultrahonk.VerifiedCache
+	// blockWasmProofs tracks contract VerifyMembership proofs in the current
+	// block across discarded wasmd query CacheContexts (R2-H1).
+	blockWasmProofs *blockProofCounter
 
 	poolAddr      sdk.AccAddress
 	wasmVaultAddr sdk.AccAddress
@@ -108,6 +148,7 @@ func NewKeeper(
 		bankKeeper:            bankKeeper,
 		proofVerifier:         ultrahonk.Verify,
 		checkTxProofs:         ultrahonk.NewVerifiedCache(types.CheckTxProofCacheSize),
+		blockWasmProofs:       &blockProofCounter{height: -1},
 		poolAddr:              authtypes.NewModuleAddress(types.ModuleName),
 		wasmVaultAddr:         authtypes.NewModuleAddress(types.WasmVaultModuleName),
 		shieldedOnly:          map[string]bool{},

@@ -6,11 +6,14 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"math/big"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/cryptobyte"
+	cbasn1 "golang.org/x/crypto/cryptobyte/asn1"
 )
 
 func makeTestCertDER(t *testing.T) []byte {
@@ -66,4 +69,107 @@ func TestParseCertRejectsTrailingBytes(t *testing.T) {
 	_, err = ParseCert(inner)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "trailing bytes inside certificate")
+}
+
+// TestStrictASN1RejectsStuffing verifies R2-M1-A:
+//   - Non-PSS signatureAlgorithm with non-NULL stuffed parameters is rejected.
+//   - Non-octet-aligned signatureValue BIT STRING is rejected.
+//   - Trailing bytes inside or outside an ECDSA signature SEQUENCE are rejected.
+//   - Trailing bytes inside or outside RSASSA-PSS-params are rejected.
+func TestStrictASN1RejectsStuffing(t *testing.T) {
+	der := makeTestCertDER(t)
+
+	// Unpack outer Certificate { tbs, sigAlgo, sigValue }.
+	in := cryptobyte.String(der)
+	var cert, tbs, sigAlgo, sigBitsRaw cryptobyte.String
+	require.True(t, in.ReadASN1(&cert, cbasn1.SEQUENCE))
+	require.True(t, cert.ReadASN1Element(&tbs, cbasn1.SEQUENCE))
+	require.True(t, cert.ReadASN1(&sigAlgo, cbasn1.SEQUENCE))
+	require.True(t, cert.ReadASN1(&sigBitsRaw, cbasn1.BIT_STRING))
+	var sigOID asn1.ObjectIdentifier
+	require.True(t, sigAlgo.ReadASN1ObjectIdentifier(&sigOID))
+
+	// 1. Stuffed non-NULL parameters on non-PSS signatureAlgorithm.
+	var b1 cryptobyte.Builder
+	b1.AddASN1(cbasn1.SEQUENCE, func(c *cryptobyte.Builder) {
+		c.AddBytes(tbs)
+		c.AddASN1(cbasn1.SEQUENCE, func(a *cryptobyte.Builder) {
+			a.AddASN1ObjectIdentifier(sigOID)
+			a.AddASN1OctetString([]byte("stuffed-garbage-payload"))
+		})
+		c.AddASN1(cbasn1.BIT_STRING, func(s *cryptobyte.Builder) {
+			s.AddBytes(sigBitsRaw)
+		})
+	})
+	stuffedDER, err := b1.Bytes()
+	require.NoError(t, err)
+	_, err = ParseCert(stuffedDER)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "non-NULL signatureAlgorithm parameters")
+
+	// 2. Non-octet-aligned signatureValue BIT STRING (unused-bits byte = 1,
+	// last bit cleared so ReadASN1BitString parses it and our alignment check rejects it).
+	badBits := append([]byte(nil), sigBitsRaw...)
+	require.Greater(t, len(badBits), 1)
+	badBits[0] = 1
+	badBits[len(badBits)-1] &^= 1
+	var b2 cryptobyte.Builder
+	b2.AddASN1(cbasn1.SEQUENCE, func(c *cryptobyte.Builder) {
+		c.AddBytes(tbs)
+		c.AddASN1(cbasn1.SEQUENCE, func(a *cryptobyte.Builder) {
+			a.AddASN1ObjectIdentifier(sigOID)
+		})
+		c.AddASN1(cbasn1.BIT_STRING, func(s *cryptobyte.Builder) {
+			s.AddBytes(badBits)
+		})
+	})
+	badBitsDER, err := b2.Bytes()
+	require.NoError(t, err)
+	_, err = ParseCert(badBitsDER)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not octet-aligned")
+
+	// 3. Trailing bytes outside and inside ECDSA signature SEQUENCE.
+	var ecdsaB cryptobyte.Builder
+	ecdsaB.AddASN1(cbasn1.SEQUENCE, func(s *cryptobyte.Builder) {
+		s.AddASN1BigInt(big.NewInt(123))
+		s.AddASN1BigInt(big.NewInt(456))
+	})
+	goodSig, err := ecdsaB.Bytes()
+	require.NoError(t, err)
+	_, _, err = parseECDSASig(goodSig)
+	require.NoError(t, err)
+
+	_, _, err = parseECDSASig(append(append([]byte(nil), goodSig...), 0x00))
+	require.Error(t, err, "trailing byte after ECDSA sig SEQUENCE must fail")
+
+	var ecdsaInner cryptobyte.Builder
+	ecdsaInner.AddASN1(cbasn1.SEQUENCE, func(s *cryptobyte.Builder) {
+		s.AddASN1BigInt(big.NewInt(123))
+		s.AddASN1BigInt(big.NewInt(456))
+		s.AddASN1BigInt(big.NewInt(789))
+	})
+	badInnerSig, err := ecdsaInner.Bytes()
+	require.NoError(t, err)
+	_, _, err = parseECDSASig(badInnerSig)
+	require.Error(t, err, "extra element inside ECDSA sig SEQUENCE must fail")
+
+	// 4. Trailing bytes outside and inside RSASSA-PSS-params.
+	var pssOuter cryptobyte.Builder
+	pssOuter.AddASN1(cbasn1.SEQUENCE, func(_ *cryptobyte.Builder) {})
+	goodPSS, err := pssOuter.Bytes()
+	require.NoError(t, err)
+	_, err = pssHash(goodPSS)
+	require.NoError(t, err)
+	_, err = pssHash(append(append([]byte(nil), goodPSS...), 0x00))
+	require.Error(t, err, "trailing byte after RSASSA-PSS-params must fail")
+
+	var pssInner cryptobyte.Builder
+	pssInner.AddASN1(cbasn1.SEQUENCE, func(s *cryptobyte.Builder) {
+		s.AddASN1OctetString([]byte("junk"))
+	})
+	badPSSInner, err := pssInner.Bytes()
+	require.NoError(t, err)
+	_, err = pssHash(badPSSInner)
+	require.Error(t, err, "trailing element inside RSASSA-PSS-params must fail")
 }

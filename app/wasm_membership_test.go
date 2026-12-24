@@ -2,10 +2,13 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"cosmossdk.io/log"
 	storetypes "cosmossdk.io/store/types"
+	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
+	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 	wasmvmtypes "github.com/CosmWasm/wasmvm/v3/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	dbm "github.com/cosmos/cosmos-db"
@@ -248,4 +251,81 @@ func TestAuditCHL3_VaultQueryCanonicalizesBech32(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out, &balsResp))
 	require.Len(t, balsResp.Balances, 1)
 	require.Equal(t, "777", balsResp.Balances[0].Amount)
+}
+
+// TestAuditR2H1_WasmQueryHandlerBlockCapPersistsAcrossCacheContext verifies R2-H1:
+// wasmd's QueryHandler.Query wraps every custom query in a discarded CacheContext,
+// so VerifyMembership must enforce the per-block proof cap via ShieldedKeeper's
+// pointer-backed blockWasmProofs counter (shared with PrivateActionCount).
+func TestAuditR2H1_WasmQueryHandlerBlockCapPersistsAcrossCacheContext(t *testing.T) {
+	appOptions := make(simtestutil.AppOptionsMap, 0)
+	appOptions[flags.FlagHome] = t.TempDir()
+
+	a := New(log.NewNopLogger(), dbm.NewMemDB(), nil, true, appOptions, baseapp.SetChainID("earth-membership-r2h1"))
+	finCtx := a.NewUncachedContext(false, cmtproto.Header{ChainID: "earth-membership-r2h1", Height: 10}).
+		WithExecMode(sdk.ExecModeFinalize).
+		WithHeaderHash([]byte("block-hash-10"))
+
+	params := shieldedtypes.DefaultParams()
+	require.NoError(t, a.ShieldedKeeper.Params.Set(finCtx, params))
+	require.NoError(t, a.PersonhoodKeeper.Params.Set(finCtx, personhoodtypes.DefaultParams()))
+	emptyRoot, err := a.PersonhoodKeeper.CurrentIdentityRoot(finCtx)
+	require.NoError(t, err)
+	require.NoError(t, a.PersonhoodKeeper.EndBlocker(finCtx))
+
+	// Pre-fill PrivateActionCount to MaxPrivateActionsPerBlock - 2 so only 2
+	// VerifyMembership calls fit in this block.
+	require.NoError(t, a.ShieldedKeeper.PrivateActionCount.Set(finCtx, uint64(params.MaxPrivateActionsPerBlock-2)))
+
+	q := appMembershipQuerier{
+		personhood: a.PersonhoodKeeper,
+		shielded:   a.ShieldedKeeper,
+	}
+	caller := sdk.AccAddress([]byte("zoo_casino_contract_"))
+	gasReg := wasmtypes.NewDefaultWasmGasRegister()
+
+	reqJSON, err := json.Marshal(earthCustomQuery{
+		VerifyMembership: &verifyAppMembershipRequest{
+			AppScope:  []byte("round:1"),
+			Signal:    []byte("sig"),
+			Root:      emptyRoot,
+			Nullifier: make([]byte, 32),
+			Proof:     make([]byte, shieldedtypes.ProofBytes),
+		},
+	})
+	require.NoError(t, err)
+	wasmReq := wasmvmtypes.QueryRequest{Custom: reqJSON}
+
+	vmGas := gasReg.ToWasmVMGas(10_000_000)
+	blockCapErrCode := fmt.Sprintf("codespace: %s, code: %d", shieldedtypes.ErrBlockCap.Codespace(), shieldedtypes.ErrBlockCap.ABCICode())
+
+	// Calls 1 and 2 pass CountWasmProof (and fail on missing membership VK / proof)
+	// INSIDE wasmd's QueryHandler.Query (which discards its CacheContext!).
+	for i := 1; i <= 2; i++ {
+		callCtx := finCtx.WithGasMeter(storetypes.NewGasMeter(10_000_000))
+		qh := wasmkeeper.NewQueryHandler(callCtx, q, caller, gasReg)
+		_, qErr := qh.Query(wasmReq, vmGas)
+		require.Error(t, qErr)
+		require.NotContains(t, qErr.Error(), blockCapErrCode, "call %d should be admitted by block cap", i)
+	}
+
+	// Call 3 (MaxPrivateActionsPerBlock + 1) MUST fail with ErrBlockCap even though
+	// QueryHandler.Query discarded the previous calls' CacheContexts!
+	callCtx3 := finCtx.WithGasMeter(storetypes.NewGasMeter(10_000_000))
+	qh3 := wasmkeeper.NewQueryHandler(callCtx3, q, caller, gasReg)
+	_, qErr3 := qh3.Query(wasmReq, vmGas)
+	require.Error(t, qErr3)
+	require.Contains(t, qErr3.Error(), blockCapErrCode, "3rd call must trip unified block cap")
+
+	// CountPrivateActions also sees the 2 wasm proofs and refuses another private action.
+	require.ErrorIs(t, a.ShieldedKeeper.CountPrivateActions(finCtx, 1), shieldedtypes.ErrBlockCap)
+
+	// Moving to the next block (height 11) resets blockWasmProofs automatically.
+	nextCtx := finCtx.WithBlockHeight(11).WithHeaderHash([]byte("block-hash-11")).
+		WithGasMeter(storetypes.NewGasMeter(10_000_000))
+	require.NoError(t, a.ShieldedKeeper.PrivateActionCount.Set(nextCtx, 0))
+	qhNext := wasmkeeper.NewQueryHandler(nextCtx, q, caller, gasReg)
+	_, qErrNext := qhNext.Query(wasmReq, vmGas)
+	require.Error(t, qErrNext)
+	require.NotContains(t, qErrNext.Error(), blockCapErrCode, "new block must reset wasm proof counter")
 }

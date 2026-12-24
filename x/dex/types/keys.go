@@ -151,6 +151,15 @@ var (
 	// POL burn during that UTC day computes the reflexive swap fee from this
 	// snapshot so the fee never drifts mid-day or mid-block.
 	DailyFeeVolumeKey = collections.NewPrefix("daily_fee_volume")
+
+	// Bounded volume-index rebase state (R2-M1-B / CH-M3): a rebase increments
+	// VolumeRebaseEpoch, divides VolumeIndex immediately, and sweeps
+	// PoolStaleDue in bounded VolumeRebaseBatchSize chunks via
+	// VolumeRebaseCursor while any pool touched mid-rebase syncs lazily via
+	// PoolVolumeEpoch.
+	VolumeRebaseEpochKey  = collections.NewPrefix("vol_rebase_epoch")
+	VolumeRebaseCursorKey = collections.NewPrefix("vol_rebase_cursor")
+	PoolVolumeEpochKey    = collections.NewPrefix("pool_vol_epoch")
 )
 
 const (
@@ -189,6 +198,10 @@ const (
 	// share moves. At 14/13 a day a factor of a million is about six months.
 	VolumeIndexRebaseAt     = 1_000_000
 	VolumeIndexRebaseFactor = 1_000_000
+
+	// VolumeRebaseBatchSize caps how many pools RebaseVolumeIndex processes in
+	// one EndBlock so dust IBC pools cannot cause unbounded O(N) block work.
+	VolumeRebaseBatchSize = 200
 
 	// PoolStaleSeconds is how long a pool keeps its volume weight without
 	// trading: sixty days.

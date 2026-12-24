@@ -52,11 +52,14 @@ type Keeper struct {
 
 	// Volume is stored scaled by VolumeIndex rather than decayed in place; the
 	// stale queue retires the weight of pools that stop trading. See lp_rewards.go.
-	VolumeIndex    collections.Item[math.Int]
-	VolumeIndexDay collections.Item[uint64]
-	DailyFeeVolume collections.Item[math.Int]
-	PoolStaleQueue collections.KeySet[collections.Pair[int64, uint64]]
-	PoolStaleDue   collections.Map[uint64, int64]
+	VolumeIndex        collections.Item[math.Int]
+	VolumeIndexDay     collections.Item[uint64]
+	DailyFeeVolume     collections.Item[math.Int]
+	PoolStaleQueue     collections.KeySet[collections.Pair[int64, uint64]]
+	PoolStaleDue       collections.Map[uint64, int64]
+	VolumeRebaseEpoch  collections.Item[uint64]
+	VolumeRebaseCursor collections.Item[uint64]
+	PoolVolumeEpoch    collections.Map[uint64, uint64]
 
 	// In-flight liquidity withdrawals, keyed (completion_time, pool_id, address)
 	// so the maturity sweep can walk them in due order — see lp_unbonding.go.
@@ -123,12 +126,14 @@ func NewKeeper(
 
 		PendingLpRewards: collections.NewItem(sb, types.PendingLpRewardsKey, "pending_lp_rewards", sdk.IntValue),
 
-		VolumeIndex:    collections.NewItem(sb, types.VolumeIndexKey, "volume_index", sdk.IntValue),
-		VolumeIndexDay: collections.NewItem(sb, types.VolumeIndexDayKey, "volume_index_day", collections.Uint64Value),
-		DailyFeeVolume: collections.NewItem(sb, types.DailyFeeVolumeKey, "daily_fee_volume", sdk.IntValue),
-		PoolStaleQueue: collections.NewKeySet(sb, types.PoolStaleQueueKey, "pool_stale_queue",
-			collections.PairKeyCodec(collections.Int64Key, collections.Uint64Key)),
-		PoolStaleDue: collections.NewMap(sb, types.PoolStaleDueKey, "pool_stale_due", collections.Uint64Key, collections.Int64Value),
+		VolumeIndex:        collections.NewItem(sb, types.VolumeIndexKey, "volume_index", sdk.IntValue),
+		VolumeIndexDay:     collections.NewItem(sb, types.VolumeIndexDayKey, "volume_index_day", collections.Uint64Value),
+		DailyFeeVolume:     collections.NewItem(sb, types.DailyFeeVolumeKey, "daily_fee_volume", sdk.IntValue),
+		PoolStaleQueue:     collections.NewKeySet(sb, types.PoolStaleQueueKey, "pool_stale_queue", collections.PairKeyCodec(collections.Int64Key, collections.Uint64Key)),
+		PoolStaleDue:       collections.NewMap(sb, types.PoolStaleDueKey, "pool_stale_due", collections.Uint64Key, collections.Int64Value),
+		VolumeRebaseEpoch:  collections.NewItem(sb, types.VolumeRebaseEpochKey, "volume_rebase_epoch", collections.Uint64Value),
+		VolumeRebaseCursor: collections.NewItem(sb, types.VolumeRebaseCursorKey, "volume_rebase_cursor", collections.Uint64Value),
+		PoolVolumeEpoch:    collections.NewMap(sb, types.PoolVolumeEpochKey, "pool_volume_epoch", collections.Uint64Key, collections.Uint64Value),
 
 		LpUnbondings: collections.NewMap(
 			sb, types.LpUnbondingKey, "lp_unbondings",

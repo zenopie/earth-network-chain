@@ -78,93 +78,165 @@ func (k Keeper) getVolumeIndex(ctx context.Context) (math.Int, error) {
 	return v, nil
 }
 
+func (k Keeper) getVolumeRebaseEpoch(ctx context.Context) (uint64, error) {
+	v, err := k.VolumeRebaseEpoch.Get(ctx)
+	if errors.Is(err, collections.ErrNotFound) {
+		return 0, nil
+	}
+	return v, err
+}
+
+func (k Keeper) getPoolVolumeEpoch(ctx context.Context, poolID uint64) (uint64, error) {
+	v, err := k.PoolVolumeEpoch.Get(ctx, poolID)
+	if errors.Is(err, collections.ErrNotFound) {
+		return 0, nil
+	}
+	return v, err
+}
+
+func (k Keeper) isRebasing(ctx context.Context) (bool, error) {
+	return k.VolumeRebaseCursor.Has(ctx)
+}
+
+// syncPoolVolumeEpoch brings pool's stored VolumeWeight up to the current
+// VolumeRebaseEpoch, adjusting LpTotalVolume by the exact delta. Must be called
+// AFTER settling any pending LP rewards accrued at the old epoch.
+func (k Keeper) syncPoolVolumeEpoch(ctx context.Context, pool *types.Pool) error {
+	curEpoch, err := k.getVolumeRebaseEpoch(ctx)
+	if err != nil {
+		return err
+	}
+	poolEpoch, err := k.getPoolVolumeEpoch(ctx, pool.PoolId)
+	if err != nil {
+		return err
+	}
+	if poolEpoch >= curEpoch {
+		return nil
+	}
+	vol := pool.VolumeWeight
+	if vol.IsNil() {
+		vol = math.ZeroInt()
+	}
+	scaled := vol
+	for steps := curEpoch - poolEpoch; steps > 0 && scaled.IsPositive(); steps-- {
+		scaled = scaled.QuoRaw(types.VolumeIndexRebaseFactor)
+	}
+	if err := k.setPoolVolume(ctx, pool, scaled, pool.LastTradedDay); err != nil {
+		return err
+	}
+	if !scaled.IsPositive() {
+		if err := k.scheduleStale(ctx, pool.PoolId, false); err != nil {
+			return err
+		}
+	}
+	return k.PoolVolumeEpoch.Set(ctx, pool.PoolId, curEpoch)
+}
+
 // RebaseVolumeIndex divides the scaling index, and every pool's volume, by
 // VolumeIndexRebaseFactor once the index has grown by VolumeIndexRebaseAt.
 //
-// The index only grows, and "math.Int has no ceiling" was not true: it is capped
-// at 256 bits and Mul panics past them, and long before that the LP total grows
-// so large that DistributeLPRewards' delta truncates to zero every block and
-// rewards stop being paid. Both are consequences of magnitude alone. Every
-// consumer of these numbers takes a ratio — a pool's share is its volume over the
-// total, the depth cap is scaled by the same index as the volume it caps — so a
-// uniform division changes nothing anyone is owed.
-//
-// The order matters:
-//
-//  1. settle each pool first. Owed rewards are Volume*(index-poolIndex); divide
-//     Volume without settling and every unsettled reward is underpaid by exactly
-//     the factor.
-//  2. divide each pool's volume through setPoolVolume, so LpTotalVolume moves by
-//     exactly the sum of the pools' changes and stays equal to their sum — the
-//     sum of truncated divisions is not the truncated division of the sum.
-//  3. drop pools whose volume truncated to zero from the stale queue.
-//
-// The pools are the stale queue, which holds every pool with volume and nothing
-// else. It runs from EndBlock rather than from a swap because it walks them, and
-// that cost belongs to no one trader's gas. Twice a year, and bounded by pools
-// that traded in the last PoolStaleSeconds.
+// Work per EndBlock is bounded to types.VolumeRebaseBatchSize pools (R2-M1-B /
+// CH-M3) so permissionless dust pools can never stall a block. When a rebase
+// begins, VolumeRebaseEpoch increments, VolumeIndex is divided immediately, and
+// VolumeRebaseCursor sweeps PoolStaleDue in ascending pool-id order. While a
+// multi-block rebase is active:
+//   - DistributeLPRewards returns 0 (holding rewards in x/allocation until the
+//     rebase finishes, with zero reward loss or distortion);
+//   - AdvanceVolumeIndex pauses so VolumeIndex stays fixed during the sweep;
+//   - Any swap/liquidity operation touching a pool settles its old-epoch
+//     rewards and syncs it lazily to the new epoch via syncPoolVolumeEpoch.
 func (k Keeper) RebaseVolumeIndex(ctx context.Context) error {
-	idx, err := k.getVolumeIndex(ctx)
-	if err != nil {
+	cursor, err := k.VolumeRebaseCursor.Get(ctx)
+	rebasing := err == nil
+	if err != nil && !errors.Is(err, collections.ErrNotFound) {
 		return err
-	}
-	if idx.LT(volumeIndexPrecision.MulRaw(types.VolumeIndexRebaseAt)) {
-		return nil
 	}
 
-	var ids []uint64
-	iter, err := k.PoolStaleQueue.Iterate(ctx, nil)
-	if err != nil {
-		return err
-	}
-	for ; iter.Valid(); iter.Next() {
-		entry, err := iter.Key()
+	var rebasedIdx math.Int
+	if !rebasing {
+		idx, err := k.getVolumeIndex(ctx)
 		if err != nil {
-			iter.Close()
 			return err
 		}
-		ids = append(ids, entry.K2())
+		if idx.LT(volumeIndexPrecision.MulRaw(types.VolumeIndexRebaseAt)) {
+			return nil
+		}
+		curEpoch, err := k.getVolumeRebaseEpoch(ctx)
+		if err != nil {
+			return err
+		}
+		if err := k.VolumeRebaseEpoch.Set(ctx, curEpoch+1); err != nil {
+			return err
+		}
+		rebasedIdx = idx.QuoRaw(types.VolumeIndexRebaseFactor)
+		if err := k.VolumeIndex.Set(ctx, rebasedIdx); err != nil {
+			return err
+		}
+		cursor = 0
+		if err := k.VolumeRebaseCursor.Set(ctx, cursor); err != nil {
+			return err
+		}
+	} else {
+		rebasedIdx, err = k.getVolumeIndex(ctx)
+		if err != nil {
+			return err
+		}
 	}
-	iter.Close()
 
+	// Collect at most VolumeRebaseBatchSize pools from PoolStaleDue (ordered by
+	// poolID, which is stable even if pools trade mid-rebase).
+	ids := make([]uint64, 0, types.VolumeRebaseBatchSize)
+	rng := new(collections.Range[uint64]).StartInclusive(cursor)
+	if err := k.PoolStaleDue.Walk(ctx, rng, func(poolID uint64, _ int64) (bool, error) {
+		ids = append(ids, poolID)
+		return len(ids) >= types.VolumeRebaseBatchSize, nil
+	}); err != nil {
+		return err
+	}
+
+	curEpoch, err := k.getVolumeRebaseEpoch(ctx)
+	if err != nil {
+		return err
+	}
 	for _, poolID := range ids {
+		pe, err := k.getPoolVolumeEpoch(ctx, poolID)
+		if err != nil {
+			return err
+		}
+		if pe >= curEpoch {
+			continue
+		}
 		pool, err := k.Pool.Get(ctx, poolID)
 		if errors.Is(err, collections.ErrNotFound) {
 			continue
 		} else if err != nil {
 			return err
 		}
+		// settlePoolRewards settles any pre-rebase LP rewards AND calls
+		// syncPoolVolumeEpoch to rescale pool.VolumeWeight into curEpoch.
 		if err := k.settlePoolRewards(ctx, poolID, &pool); err != nil {
 			return err
-		}
-		vol := pool.VolumeWeight
-		if vol.IsNil() {
-			vol = math.ZeroInt()
-		}
-		scaled := vol.QuoRaw(types.VolumeIndexRebaseFactor)
-		// The pool's last traded day is not this one; the rebase is not a trade.
-		if err := k.setPoolVolume(ctx, &pool, scaled, pool.LastTradedDay); err != nil {
-			return err
-		}
-		if !scaled.IsPositive() {
-			if err := k.scheduleStale(ctx, poolID, false); err != nil {
-				return err
-			}
 		}
 		if err := k.SetPool(ctx, poolID, pool); err != nil {
 			return err
 		}
 	}
 
-	rebased := idx.QuoRaw(types.VolumeIndexRebaseFactor)
-	if err := k.VolumeIndex.Set(ctx, rebased); err != nil {
-		return err
+	if len(ids) < types.VolumeRebaseBatchSize {
+		if err := k.VolumeRebaseCursor.Remove(ctx); err != nil {
+			return err
+		}
+		sdk.UnwrapSDKContext(ctx).EventManager().EmitEvent(sdk.NewEvent(
+			"volume_index_rebased",
+			sdk.NewAttribute("pools", strconv.Itoa(len(ids))),
+			sdk.NewAttribute("index", rebasedIdx.String()),
+		))
+	} else {
+		nextCursor := ids[len(ids)-1] + 1
+		if err := k.VolumeRebaseCursor.Set(ctx, nextCursor); err != nil {
+			return err
+		}
 	}
-	sdk.UnwrapSDKContext(ctx).EventManager().EmitEvent(sdk.NewEvent(
-		"volume_index_rebased",
-		sdk.NewAttribute("pools", strconv.Itoa(len(ids))),
-		sdk.NewAttribute("index", rebased.String()),
-	))
 	return nil
 }
 
@@ -204,6 +276,9 @@ func (k Keeper) MaybeRebaseVolumeIndex(ctx context.Context) error {
 // of steps. Past a couple of months of downtime every live pool has been swept
 // as stale anyway, so the steps being skipped have nothing left to act on.
 func (k Keeper) AdvanceVolumeIndex(ctx context.Context) error {
+	if rebasing, err := k.isRebasing(ctx); err != nil || rebasing {
+		return err
+	}
 	day := dayOf(sdk.UnwrapSDKContext(ctx).BlockTime())
 
 	last, err := k.VolumeIndexDay.Get(ctx)
@@ -399,6 +474,9 @@ func (k Keeper) getPoolLpIndex(ctx context.Context, poolID uint64) (math.Int, er
 func (k Keeper) DistributeLPRewards(ctx context.Context, amount math.Int) (math.Int, error) {
 	if !amount.IsPositive() {
 		return math.ZeroInt(), nil
+	}
+	if rebasing, err := k.isRebasing(ctx); err != nil || rebasing {
+		return math.ZeroInt(), err // carry forward in x/allocation until rebase sweep completes
 	}
 	total, err := k.getLpTotalVolume(ctx)
 	if err != nil {
@@ -635,36 +713,41 @@ func (k Keeper) settlePoolRewards(ctx context.Context, poolID uint64, pool *type
 	if err != nil {
 		return err
 	}
-	if idx.Equal(last) {
-		return nil
-	}
-
-	if vol := pool.VolumeWeight; !vol.IsNil() && vol.IsPositive() {
-		owed := vol.Mul(idx.Sub(last)).Quo(lpIndexPrecision)
-		if owed.IsPositive() {
-			hub, err := k.HubDenom(ctx)
-			if err != nil {
-				return err
+	if !idx.Equal(last) {
+		if vol := pool.VolumeWeight; !vol.IsNil() && vol.IsPositive() {
+			owed := vol.Mul(idx.Sub(last)).Quo(lpIndexPrecision)
+			if owed.IsPositive() {
+				hub, err := k.HubDenom(ctx)
+				if err != nil {
+					return err
+				}
+				// Nothing is minted here. x/allocation issued this ERTH when the
+				// stream's index advanced and paid it into this module's account;
+				// all that is left is to move it out of the pending pile and into
+				// the reserve it was always for.
+				pending, err := k.getPendingLpRewards(ctx)
+				if err != nil {
+					return err
+				}
+				if pending.LT(owed) {
+					return types.ErrInvariantBroken.Wrapf(
+						"pool %d owed %s%s exceeds pending lp rewards %s", poolID, owed, hub, pending)
+				}
+				if err := k.PendingLpRewards.Set(ctx, pending.Sub(owed)); err != nil {
+					return err
+				}
+				// The reward lands in the reserve, so every outstanding share earns a
+				// slice of it simply by existing — including shares escrowed against an
+				// in-flight unbonding. That is deliberate: the liquidity behind those
+				// shares is still in the pool doing the work.
+				pool.ReserveErth = pool.ReserveErth.Add(sdk.NewCoin(hub, owed))
 			}
-			// Nothing is minted here. x/allocation issued this ERTH when the
-			// stream's index advanced and paid it into this module's account;
-			// all that is left is to move it out of the pending pile and into
-			// the reserve it was always for.
-			pending, err := k.getPendingLpRewards(ctx)
-			if err != nil {
-				return err
-			}
-			if err := k.PendingLpRewards.Set(ctx, pending.Sub(owed)); err != nil {
-				return err
-			}
-			// The reward lands in the reserve, so every outstanding share earns a
-			// slice of it simply by existing — including shares escrowed against an
-			// in-flight unbonding. That is deliberate: the liquidity behind those
-			// shares is still in the pool doing the work.
-			pool.ReserveErth = pool.ReserveErth.Add(sdk.NewCoin(hub, owed))
+		}
+		if err := k.PoolLpIndex.Set(ctx, poolID, idx); err != nil {
+			return err
 		}
 	}
-	return k.PoolLpIndex.Set(ctx, poolID, idx)
+	return k.syncPoolVolumeEpoch(ctx, pool)
 }
 
 // applyVolume adds new ERTH swap volume to a pool, scaled by the current index,
@@ -679,6 +762,9 @@ func (k Keeper) applyVolume(ctx context.Context, pool *types.Pool, erthAmount ma
 	// not of who trades, so advancing on first use is deterministic — and a
 	// chain with no trading pays nothing to keep a number nobody is reading.
 	if err := k.AdvanceVolumeIndex(ctx); err != nil {
+		return err
+	}
+	if err := k.syncPoolVolumeEpoch(ctx, pool); err != nil {
 		return err
 	}
 	idx, err := k.getVolumeIndex(ctx)

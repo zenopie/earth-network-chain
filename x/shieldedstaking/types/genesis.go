@@ -419,11 +419,17 @@ func (gs GenesisState) validateVintages() error {
 			return fmt.Errorf("base_vintage: %w", err)
 		}
 	}
+	// MaxBookScale caps ValidatorState.Scale / VintageSupply.Scale at 10^18 so
+	// scale values and ratios fit safely in int64 without overflow (R2-L1-B).
+	const maxBookScale uint64 = 1_000_000_000_000_000_000
 	bookScales := map[string]uint64{}
 	for _, v := range gs.Validators {
 		sc := v.Scale
 		if sc == 0 {
 			sc = 1
+		}
+		if sc > maxBookScale {
+			return fmt.Errorf("%s: invalid scale %d", v.Validator, v.Scale)
 		}
 		for s := sc; s > 1; s /= 10 {
 			if s%10 != 0 {
@@ -456,6 +462,9 @@ func (gs GenesisState) validateVintages() error {
 		vsc := vs.Scale
 		if vsc == 0 {
 			vsc = 1
+		}
+		if vsc > maxBookScale {
+			return fmt.Errorf("vintage supply %s: invalid scale %d", key, vs.Scale)
 		}
 		for s := vsc; s > 1; s /= 10 {
 			if s%10 != 0 {

@@ -282,10 +282,10 @@ func (k Keeper) payoutUnbonding(ctx context.Context, entry types.LpUnbonding, bu
 
 	pool.ReserveErth = pool.ReserveErth.Sub(outErth)
 	pool.ReserveToken = pool.ReserveToken.Sub(outToken)
-	if err := k.SetPool(ctx, entry.PoolId, pool); err != nil {
+	if err := k.reclampPoolVolume(ctx, &pool); err != nil {
 		return 0, err
 	}
-	if err := k.reclampPoolVolume(ctx, &pool); err != nil {
+	if err := k.SetPool(ctx, entry.PoolId, pool); err != nil {
 		return 0, err
 	}
 

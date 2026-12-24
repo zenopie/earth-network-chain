@@ -21,6 +21,7 @@ func (k Keeper) EndBlocker(ctx context.Context) error {
 	if err := k.pruneRoots(ctx, params.RootWindowSeconds, types.RootPruneLimit); err != nil {
 		return err
 	}
+	k.blockWasmProofs.reset()
 	if err := k.PrivateActionCount.Remove(ctx); err != nil {
 		return err
 	}

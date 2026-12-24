@@ -239,10 +239,10 @@ func (k Keeper) retirePolShares(ctx context.Context, b types.PolBurn, slice math
 		return sdk.Coin{}, sdk.Coin{}, err
 	}
 
-	if err := k.SetPool(ctx, b.PoolId, pool); err != nil {
+	if err := k.reclampPoolVolume(ctx, &pool); err != nil {
 		return sdk.Coin{}, sdk.Coin{}, err
 	}
-	if err := k.reclampPoolVolume(ctx, &pool); err != nil {
+	if err := k.SetPool(ctx, b.PoolId, pool); err != nil {
 		return sdk.Coin{}, sdk.Coin{}, err
 	}
 

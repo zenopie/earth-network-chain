@@ -255,8 +255,9 @@ func (q appMembershipQuerier) handleVerifyMembership(
 
 	if mode == sdk.ExecModeFinalize {
 		// Count contract VerifyMembership proofs against the per-block proof cap
-		// so signed MsgExecuteContract cannot bypass max_private_actions_per_block.
-		if err := q.shielded.CountPrivateActions(ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()), 1); err != nil {
+		// using CountWasmProof (survives wasmd's discarded query CacheContext) so
+		// signed MsgExecuteContract cannot bypass max_private_actions_per_block.
+		if err := q.shielded.CountWasmProof(ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())); err != nil {
 			return nil, err
 		}
 		if err := q.personhood.VerifyMembership(ctx, m, st); err != nil {

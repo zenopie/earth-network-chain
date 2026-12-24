@@ -62,6 +62,8 @@ func TestScaleValidation(t *testing.T) {
 	require.True(t, isValidScale(10))
 	require.True(t, isValidScale(100))
 	require.True(t, isValidScale(1_000_000))
+	require.True(t, isValidScale(maxBookScale))
+	require.False(t, isValidScale(maxBookScale*10), "10^19 overflows int64 and must be rejected (R2-L1-B)")
 	require.False(t, isValidScale(2))
 	require.False(t, isValidScale(50))
 	require.False(t, isValidScale(105))

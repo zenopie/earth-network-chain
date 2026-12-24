@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"bytes"
 	"context"
 	"errors"
 
@@ -257,8 +258,9 @@ func (k Keeper) ExecutePrivateAction(ctx sdk.Context, msg types.PrivateMsg, prep
 }
 
 // CountPrivateActions admits n more actions into the current block, or
-// refuses once max_private_actions_per_block would be exceeded. EndBlock
-// resets the count.
+// refuses once max_private_actions_per_block would be exceeded (counting both
+// private-tx bundle actions and contract VerifyMembership proofs). EndBlock
+// resets both counters.
 func (k Keeper) CountPrivateActions(ctx context.Context, n uint64) error {
 	params, err := k.Params.Get(ctx)
 	if err != nil {
@@ -270,10 +272,52 @@ func (k Keeper) CountPrivateActions(ctx context.Context, n uint64) error {
 	} else if err != nil {
 		return err
 	}
-	if c+n > uint64(params.MaxPrivateActionsPerBlock) {
-		return types.ErrBlockCap.Wrapf("%d actions in this block, %d more exceed %d", c, n, params.MaxPrivateActionsPerBlock)
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	w := k.blockWasmProofs.get(sdkCtx.BlockHeight(), sdkCtx.HeaderHash())
+	if c+w+n > uint64(params.MaxPrivateActionsPerBlock) {
+		return types.ErrBlockCap.Wrapf("%d actions in this block (%d private, %d wasm), %d more exceed %d",
+			c+w, c, w, n, params.MaxPrivateActionsPerBlock)
 	}
 	return k.PrivateActionCount.Set(ctx, c+n)
+}
+
+// CountWasmProof admits one CosmWasm VerifyMembership proof into the current
+// block against max_private_actions_per_block (sharing the cap with
+// PrivateActionCount). Stored in memory on the shared Keeper pointer because
+// wasmd's QueryHandler.Query discards its CacheContext, so KVStore writes
+// inside custom queries would otherwise be silently dropped (R2-H1).
+func (k Keeper) CountWasmProof(ctx sdk.Context) error {
+	params, err := k.Params.Get(ctx)
+	if err != nil {
+		return err
+	}
+	c, err := k.PrivateActionCount.Get(ctx)
+	if errors.Is(err, collections.ErrNotFound) {
+		c = 0
+	} else if err != nil {
+		return err
+	}
+	if k.blockWasmProofs == nil {
+		if c+1 > uint64(params.MaxPrivateActionsPerBlock) {
+			return types.ErrBlockCap.Wrapf("%d actions in this block, 1 more exceeds %d", c, params.MaxPrivateActionsPerBlock)
+		}
+		return nil
+	}
+	height := ctx.BlockHeight()
+	hash := ctx.HeaderHash()
+	k.blockWasmProofs.mu.Lock()
+	defer k.blockWasmProofs.mu.Unlock()
+	if k.blockWasmProofs.height != height || !bytes.Equal(k.blockWasmProofs.hash, hash) {
+		k.blockWasmProofs.height = height
+		k.blockWasmProofs.hash = append(k.blockWasmProofs.hash[:0], hash...)
+		k.blockWasmProofs.count = 0
+	}
+	if c+k.blockWasmProofs.count+1 > uint64(params.MaxPrivateActionsPerBlock) {
+		return types.ErrBlockCap.Wrapf("%d actions in this block (%d private, %d wasm), 1 more exceeds %d",
+			c+k.blockWasmProofs.count, c, k.blockWasmProofs.count, params.MaxPrivateActionsPerBlock)
+	}
+	k.blockWasmProofs.count++
+	return nil
 }
 
 // MinFee is the consensus floor on a private tx's fee, never below 1.

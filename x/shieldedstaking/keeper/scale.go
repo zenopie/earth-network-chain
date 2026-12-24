@@ -57,6 +57,9 @@ func isValidScale(s uint64) bool {
 	if s == 0 {
 		return true // proto default => 1
 	}
+	if s > maxBookScale {
+		return false
+	}
 	for s > 1 {
 		if s%10 != 0 {
 			return false

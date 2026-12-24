@@ -102,9 +102,15 @@ func ParseCert(der []byte) (*Cert, error) {
 		return nil, errors.New("x509: bad signatureAlgorithm OID")
 	}
 	sigParams := append([]byte(nil), sigAlgo...) // remaining bytes = algorithm params (RSA-PSS)
+	if sigOID.String() != oidRSAPSS && len(sigParams) > 0 && !bytes.Equal(sigParams, []byte{0x05, 0x00}) {
+		return nil, errors.New("x509: unexpected non-NULL signatureAlgorithm parameters")
+	}
 	var sigBits asn1.BitString
 	if !cert.ReadASN1BitString(&sigBits) {
 		return nil, errors.New("x509: bad signatureValue")
+	}
+	if sigBits.BitLength%8 != 0 {
+		return nil, errors.New("x509: signatureValue BIT STRING is not octet-aligned")
 	}
 	if !cert.Empty() {
 		return nil, errors.New("x509: trailing bytes inside certificate")
@@ -498,7 +504,7 @@ func pssHash(params []byte) (crypto.Hash, error) {
 	}
 	s := cryptobyte.String(params)
 	var seq cryptobyte.String
-	if !s.ReadASN1(&seq, cbasn1.SEQUENCE) {
+	if !s.ReadASN1(&seq, cbasn1.SEQUENCE) || !s.Empty() {
 		return 0, errors.New("x509: bad RSASSA-PSS-params")
 	}
 	h := crypto.SHA1
@@ -520,7 +526,7 @@ func pssHash(params []byte) (crypto.Hash, error) {
 	if present {
 		var alg cryptobyte.String
 		var oid asn1.ObjectIdentifier
-		if !field.ReadASN1(&alg, cbasn1.SEQUENCE) || !alg.ReadASN1ObjectIdentifier(&oid) {
+		if !field.ReadASN1(&alg, cbasn1.SEQUENCE) || !field.Empty() || !alg.ReadASN1ObjectIdentifier(&oid) {
 			return 0, errors.New("x509: bad PSS maskGenAlgorithm")
 		}
 		if oid.String() != "1.2.840.113549.1.1.8" {
@@ -538,7 +544,7 @@ func pssHash(params []byte) (crypto.Hash, error) {
 	if !seq.ReadOptionalASN1(&field, &present, cbasn1.Tag(2).Constructed().ContextSpecific()) {
 		return 0, errors.New("x509: bad PSS saltLength")
 	}
-	if present && (!field.ReadASN1Int64WithTag(&salt, cbasn1.INTEGER) || salt < 0) {
+	if present && (!field.ReadASN1Int64WithTag(&salt, cbasn1.INTEGER) || !field.Empty() || salt < 0) {
 		return 0, errors.New("x509: bad PSS saltLength")
 	}
 	if !seq.ReadOptionalASN1(&field, &present, cbasn1.Tag(3).Constructed().ContextSpecific()) {
@@ -546,9 +552,12 @@ func pssHash(params []byte) (crypto.Hash, error) {
 	}
 	if present {
 		var trailer int64
-		if !field.ReadASN1Int64WithTag(&trailer, cbasn1.INTEGER) || trailer != 1 {
+		if !field.ReadASN1Int64WithTag(&trailer, cbasn1.INTEGER) || !field.Empty() || trailer != 1 {
 			return 0, errors.New("x509: unsupported PSS trailerField")
 		}
+	}
+	if !seq.Empty() {
+		return 0, errors.New("x509: trailing bytes in RSASSA-PSS-params")
 	}
 	return h, nil
 }
@@ -556,12 +565,15 @@ func pssHash(params []byte) (crypto.Hash, error) {
 // pssAlgHash reads an AlgorithmIdentifier naming a hash.
 func pssAlgHash(s *cryptobyte.String) (crypto.Hash, error) {
 	var alg cryptobyte.String
-	if !s.ReadASN1(&alg, cbasn1.SEQUENCE) {
+	if !s.ReadASN1(&alg, cbasn1.SEQUENCE) || !s.Empty() {
 		return 0, errors.New("x509: bad PSS hash AlgorithmIdentifier")
 	}
 	var oid asn1.ObjectIdentifier
 	if !alg.ReadASN1ObjectIdentifier(&oid) {
 		return 0, errors.New("x509: bad PSS hash OID")
+	}
+	if !alg.Empty() && !bytes.Equal(alg, []byte{0x05, 0x00}) {
+		return 0, errors.New("x509: trailing bytes in PSS hash AlgorithmIdentifier")
 	}
 	switch oid.String() {
 	case "1.3.14.3.2.26":

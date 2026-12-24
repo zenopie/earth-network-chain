@@ -274,11 +274,11 @@ func parseECDSASig(der []byte) (*big.Int, *big.Int, error) {
 	var sig ecdsaSig
 	input := cryptobyte.String(der)
 	var seq cryptobyte.String
-	if !input.ReadASN1(&seq, cbasn1.SEQUENCE) {
+	if !input.ReadASN1(&seq, cbasn1.SEQUENCE) || !input.Empty() {
 		return nil, nil, errors.New("bad ECDSA signature SEQUENCE")
 	}
 	sig.R, sig.S = new(big.Int), new(big.Int)
-	if !seq.ReadASN1Integer(sig.R) || !seq.ReadASN1Integer(sig.S) {
+	if !seq.ReadASN1Integer(sig.R) || !seq.ReadASN1Integer(sig.S) || !seq.Empty() {
 		return nil, nil, errors.New("bad ECDSA signature integers")
 	}
 	return sig.R, sig.S, nil

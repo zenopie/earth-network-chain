@@ -228,7 +228,12 @@ func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) 
 	if err != nil {
 		return nil, err
 	}
+	curEpoch, err := k.getVolumeRebaseEpoch(ctx)
+	if err != nil {
+		return nil, err
+	}
 	settled := math.ZeroInt()
+	zeroedOnExport := map[uint64]bool{}
 	if err := k.Pool.Walk(ctx, nil, func(id uint64, val types.Pool) (stop bool, err error) {
 		last, err := k.getPoolLpIndex(ctx, id)
 		if err != nil {
@@ -239,6 +244,19 @@ func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) 
 			if owed.IsPositive() {
 				val.ReserveErth = val.ReserveErth.AddAmount(owed)
 				settled = settled.Add(owed)
+			}
+			// If exporting mid-rebase, normalize any pool still in an earlier
+			// rebase epoch into the current VolumeIndex scale so the exported
+			// genesis is self-consistent with zero rebase cursor.
+			pe, err := k.getPoolVolumeEpoch(ctx, id)
+			if err != nil {
+				return true, err
+			}
+			for steps := curEpoch - pe; pe < curEpoch && steps > 0 && val.VolumeWeight.IsPositive(); steps-- {
+				val.VolumeWeight = val.VolumeWeight.QuoRaw(types.VolumeIndexRebaseFactor)
+			}
+			if !val.VolumeWeight.IsPositive() {
+				zeroedOnExport[id] = true
 			}
 		}
 		genesis.PoolMap = append(genesis.PoolMap, val)
@@ -271,6 +289,9 @@ func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) 
 		return nil, err
 	}
 	if err := k.PoolStaleDue.Walk(ctx, nil, func(id uint64, at int64) (stop bool, err error) {
+		if zeroedOnExport[id] {
+			return false, nil
+		}
 		genesis.PoolStaleDue = append(genesis.PoolStaleDue, types.PoolStaleDue{PoolId: id, Due: at})
 		return false, nil
 	}); err != nil {

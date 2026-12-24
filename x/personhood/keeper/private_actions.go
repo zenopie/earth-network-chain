@@ -74,7 +74,7 @@ func (a registerAction) ReserveInCheckTx(ctx sdk.Context, msg shieldedtypes.Priv
 		return err
 	}
 	now := ctx.BlockTime().Unix()
-	return a.k.Registrations.Set(ctx, p.nullifier, types.Registration{
+	if err := a.k.Registrations.Set(ctx, p.nullifier, types.Registration{
 		Nullifier:    p.nullifier,
 		RegisteredAt: now,
 		ActivatedAt:  now,
@@ -82,7 +82,13 @@ func (a registerAction) ReserveInCheckTx(ctx sdk.Context, msg shieldedtypes.Priv
 		Country:      p.dsc.country,
 		Idc:          m.Idc,
 		ProofDate:    p.proofDate,
-	})
+	}); err != nil {
+		return err
+	}
+	if p.switched {
+		return a.k.recordSwitchRate(ctx, p.dsc.key)
+	}
+	return a.k.recordRegistrationRate(ctx, p.dsc.key, p.dsc.country)
 }
 
 // --- MsgClaimAnml --------------------------------------------------------
