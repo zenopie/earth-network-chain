@@ -83,6 +83,9 @@ func (gs GenesisState) Validate() error {
 			}
 			seenOption[opt.Id] = struct{}{}
 
+			if err := ValidateTitle(opt.Title); err != nil {
+				return fmt.Errorf("stream %s: option %d: %w", st.Stream, opt.Id, err)
+			}
 			if err := ValidateDescription(opt.Description); err != nil {
 				return fmt.Errorf("stream %s: option %d: %w", st.Stream, opt.Id, err)
 			}

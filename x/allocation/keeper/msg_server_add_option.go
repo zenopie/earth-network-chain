@@ -20,6 +20,9 @@ func (k msgServer) AddIntegratedOption(ctx context.Context, msg *types.MsgAddInt
 	if err := ValidateStream(msg.Stream); err != nil {
 		return nil, err
 	}
+	if err := types.ValidateTitle(msg.Title); err != nil {
+		return nil, err
+	}
 	if err := types.ValidateDescription(msg.Description); err != nil {
 		return nil, err
 	}
@@ -41,8 +44,10 @@ func (k msgServer) AddIntegratedOption(ctx context.Context, msg *types.MsgAddInt
 		return nil, types.ErrUnknownHandler.Wrapf("handler %q belongs to %s, not %s", msg.Handler, h.stream, msg.Stream)
 	}
 
+	title, desc := resolveOptionTitleAndDescription(msg.Title, msg.Description)
 	id, err := k.appendOption(ctx, msg.Stream, types.AllocationOption{
-		Description: msg.Description,
+		Title:       title,
+		Description: desc,
 		Kind:        types.ALLOCATION_KIND_INTEGRATED,
 		Handler:     msg.Handler,
 	})
@@ -85,6 +90,9 @@ func (k msgServer) AddAddressOption(ctx context.Context, msg *types.MsgAddAddres
 	}
 	// Bounded before the fee is taken, so a rejected option costs its submitter
 	// only the gas rather than a burned ERTH.
+	if err := types.ValidateTitle(msg.Title); err != nil {
+		return nil, err
+	}
 	if err := types.ValidateDescription(msg.Description); err != nil {
 		return nil, err
 	}
@@ -149,8 +157,10 @@ func (k msgServer) AddAddressOption(ctx context.Context, msg *types.MsgAddAddres
 		}
 	}
 
+	title, desc := resolveOptionTitleAndDescription(msg.Title, msg.Description)
 	id, err := k.appendOption(ctx, msg.Stream, types.AllocationOption{
-		Description: msg.Description,
+		Title:       title,
+		Description: desc,
 		Kind:        types.ALLOCATION_KIND_ADDRESS,
 		Recipient:   recipient,
 		Claimer:     claimer,

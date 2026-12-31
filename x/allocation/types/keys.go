@@ -162,6 +162,9 @@ const (
 	// but each page is a separate request that a node can meter and rate-limit.
 	MaxOptionsPageSize = 100
 
+	// MaxTitleLen caps an option's short display title, in bytes.
+	MaxTitleLen = 64
+
 	// MaxDescriptionLen caps an option's description, in bytes.
 	//
 	// Bytes rather than characters, because bytes are what state costs. The
@@ -190,6 +193,16 @@ const (
 // Streams is every valid stream id, in id order. Used by genesis and BeginBlock,
 // which have to touch both streams and must do so in a fixed order.
 var Streams = []StreamId{STREAM_ID_CARETAKER, STREAM_ID_GROUNDWORKS}
+
+// ValidateTitle bounds an option's short title. Shared by the message server
+// and genesis validation.
+func ValidateTitle(title string) error {
+	if len(title) > MaxTitleLen {
+		return ErrTitleTooLong.Wrapf("%d bytes exceeds the maximum of %d",
+			len(title), MaxTitleLen)
+	}
+	return nil
+}
 
 // ValidateDescription bounds an option's description. Shared by the message
 // server and by genesis validation, so an import cannot carry what a message

@@ -6,6 +6,13 @@ This project follows [semantic versioning](https://semver.org). For a chain that
 means **any consensus-affecting change is breaking**, because nodes running
 different versions cannot agree.
 
+## [v3.1.0] — Structured Allocation Option Titles (`earth-4` upgrade)
+
+- **`x/allocation`**:
+  - Added dedicated `title` field (`<= 64` bytes, proto tag `12`) on `AllocationOption`, `MsgAddIntegratedOption` (tag `5`), and `MsgAddAddressOption` (tag `6`).
+  - Added `v3.1.0` upgrade migration (`MigrateOptionTitles`) backfilling clean `title` + `description` on all existing Caretaker & Groundworks options (including `Registration rewards`, `Zoo Casino`, `LP rewards`, and `Emergency fund`) while leaving all balances and weights untouched.
+  - Legacy `MsgAddAddressOption` / `MsgAddIntegratedOption` callers omitting `title` still work seamlessly (splitting `"Title — Description"` when separated).
+
 ## [earth-3] — Initial Launch
 
 Fresh-start genesis for **`earth-3`** (Cosmos SDK v0.53, CosmWasm, IBC v10,

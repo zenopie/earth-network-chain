@@ -81,6 +81,7 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 						"the submitter.\n\n" + streamUsage,
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "stream"}, {ProtoField: "recipient"}, {ProtoField: "description"}},
 					FlagOptions: map[string]*autocliv1.FlagOptions{
+						"title":   {Usage: "short display title for the option (max 64 bytes)"},
 						"claimer": {Usage: "address allowed to trigger the claim (default: anyone; payout always goes to recipient)"},
 					},
 				},

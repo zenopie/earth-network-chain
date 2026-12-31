@@ -51,7 +51,19 @@ type Upgrade struct {
 // (Grumpkin spend-authorization keys, outgoing viewing ciphertexts, and
 // per-tx payment disclosures), claim/wasm_vault baked into genesis, and zero
 // min_delegation.
-var Upgrades = []Upgrade{}
+var Upgrades = []Upgrade{
+	{
+		Name: "v3.1.0",
+		CreateHandler: func(app *App) upgradetypes.UpgradeHandler {
+			return func(ctx context.Context, _ upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
+				if err := app.AllocationKeeper.MigrateOptionTitles(ctx); err != nil {
+					return nil, err
+				}
+				return app.ModuleManager.RunMigrations(ctx, app.Configurator(), fromVM)
+			}
+		},
+	},
+}
 
 // setupUpgrades registers the upgrade handlers and, if the node is restarting
 // into a pending upgrade, installs the store loader that applies its

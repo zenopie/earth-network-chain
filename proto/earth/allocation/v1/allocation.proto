@@ -52,6 +52,9 @@ message AllocationOption {
   uint64 id = 1;
   // stream is the emission stream this option draws from.
   StreamId stream = 10;
+  // title is a short display name for the option (max 64 bytes).
+  // Added in v3.1.0; pre-upgrade options are backfilled by the v3.1.0 upgrade migration.
+  string title = 12;
   string description = 2;
   AllocationKind kind = 3;
   // recipient is the payout address for ADDRESS options (unused for INTEGRATED).
