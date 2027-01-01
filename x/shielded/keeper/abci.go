@@ -25,5 +25,8 @@ func (k Keeper) EndBlocker(ctx context.Context) error {
 	if err := k.PrivateActionCount.Remove(ctx); err != nil {
 		return err
 	}
-	return k.assertMoved(ctx)
+	if err := k.assertMoved(ctx); err != nil {
+		return err
+	}
+	return k.AssertShieldedIBCInvariants(ctx)
 }

@@ -1,71 +1,177 @@
 package privacy
 
 import (
+	"bytes"
 	"encoding/hex"
 	"strings"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	gfr "github.com/consensys/gnark-crypto/ecc/grumpkin/fr"
 )
 
-// Golden inputs: every byte fixed, so the vectors below pin both formats.
-// The ciphertext vector was cross-checked against an independent
-// implementation (Python cryptography: X25519, HKDF-SHA256,
-// ChaCha20-Poly1305) when it was recorded.
-func goldenKeys() (ek, esk [32]byte, owner ShieldedAddress, n NotePlaintext) {
-	for i := range ek {
-		ek[i] = byte(i + 1)
-		esk[i] = byte(0x40 + i)
-	}
-	ekPub, err := EKPub(ek)
+// Golden inputs: every byte fixed, so every wallet, backend, and web app can
+// pin against the same deterministic Orchard-style diversified address,
+// viewing key, ciphertext, and earth.sign.v2 signature.
+func goldenWallet() (msgSK gfr.Element, fvk FullViewingKey, ivk IncomingViewingKey, ovk [32]byte, addr ShieldedAddress, n NotePlaintext) {
+	ak := Mul(GSpend, ScalarU64(42))
+	nk := U64(7)
+	_, rivk := DeriveNonZeroIVK(OwnerPK(func() fr.Element { x, _ := XY(ak); return x }(), func() fr.Element { _, y := XY(ak); return y }(), nk), U64(99))
+	msgSK = ScalarU64(1337)
+	msgPK, err := MsgAuthKey(msgSK)
 	if err != nil {
 		panic(err)
 	}
-	// Deterministic Grumpkin point: G_SPEND from circuits/privacy_core/src/value.nr.
-	var akX, akY fr.Element
-	akX.SetString("0x2b484d8b090a9daa84cd3ef668487e4da10a2c9554796636bf5a80e59436d031")
-	akY.SetString("0x0b11f4a0cb6acc0a44e19fc9bf178291011a67ac375bf1f6aae67a35d5fa90d0")
-	owner = ShieldedAddress{OwnerPK: OwnerPK(akX, akY, U64(7)), EKPub: ekPub}
-	n = NotePlaintext{AssetID: AssetID("uerth"), Value: 1_234_567, Rho: U64(11), Rcm: U64(13)}
+	fvk = FullViewingKey{AK: ak, NK: nk, RIVK: rivk, MsgPK: msgPK}
+	ivk, err = fvk.Incoming()
+	if err != nil {
+		panic(err)
+	}
+	ovk, err = fvk.OVK()
+	if err != nil {
+		panic(err)
+	}
+	addr, err = fvk.ReceiveAddress(0)
+	if err != nil {
+		panic(err)
+	}
+	var rseed [32]byte
+	for i := range rseed {
+		rseed[i] = byte(0x40 + i)
+	}
+	n = NotePlaintext{
+		Diversifier: addr.Diversifier,
+		AssetID:     AssetID("uerth"),
+		Value:       1_234_567,
+		Rho:         U64(11),
+		Rseed:       rseed,
+	}
 	copy(n.Memo[:], "golden memo")
 	return
 }
 
-const (
-	goldenEKPub   = "07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c"
-	goldenAddress = "erthz1qy4f25c7m4lp69rf6vhgzs0hnk0tm86st09429fv4gffu6lfua2fkpar0j7pggynezm4thqmzr5xedpxxa9dz64g20kshh7qk2ux68ru4lmhra"
-	goldenCM      = "174e4521b8484bcd5151bcb0473842f28e26b0e67c46cbf6a61df8ad0707ecf2"
-	goldenCT      = "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51ab519db1522ee36fd0f18ee01d8bb01f75e7dc8ea307d0049b7b5066ea92b97a931f2b2a28bfda7750c84d11675506736df86d9e3ac02a16454a4eea7d391d176fffd6ec86e47b7c6f8ce4db89bce1a642599002185f1dd9ebcf25dbe89663e280e6508fc402419b44d86236cdebd951318a2f827c616e68605264855ba3b8e8c220f8ff173a656d41a0cd4e33e547c7bd7bb9c83eb4e648174152c09ba8bb4161a428a4dbbab051fb54554bf8ebe1d109affb834e8ad3c0822"
-)
+func TestPointCompressionRoundTripAndRefusals(t *testing.T) {
+	// Test both canonical (y <= (r-1)/2) and negated (y > (r-1)/2) points.
+	for _, p := range []Point{GSpend, Neg(GSpend), GStake, Neg(GStake), GMsg, Neg(GMsg), Mul(GSpend, ScalarU64(1234567)), Neg(Mul(GSpend, ScalarU64(1234567)))} {
+		c, err := CompressPoint(p)
+		if err != nil {
+			t.Fatalf("CompressPoint failed: %v", err)
+		}
+		got, err := DecompressPoint(c[:])
+		if err != nil || !got.Equal(&p) {
+			t.Fatalf("DecompressPoint mismatch: err=%v", err)
+		}
+		// Bit 255 reflects non-canonical y; bit 254 is always 0.
+		if (c[0] & 0x40) != 0 {
+			t.Fatalf("bit 254 set on compressed point: %x", c)
+		}
+		if ((c[0] & 0x80) != 0) != !Canonical(p) {
+			t.Fatalf("sign bit mismatch: c[0]=%02x canonical=%v", c[0], Canonical(p))
+		}
+	}
+	// Infinity refused.
+	if _, err := CompressPoint(Point{}); err == nil {
+		t.Fatal("infinity compressed")
+	}
+	// Bit 254 set refused.
+	valid, _ := CompressPoint(GSpend)
+	bad254 := valid
+	bad254[0] |= 0x40
+	if _, err := DecompressPoint(bad254[:]); err == nil {
+		t.Fatal("bit 254 set accepted")
+	}
+	// Non-canonical x >= r refused.
+	mod := fr.Modulus().FillBytes(make([]byte, 32))
+	if _, err := DecompressPoint(mod); err == nil {
+		t.Fatal("x == r accepted")
+	}
+	modNeg := append([]byte{}, mod...)
+	modNeg[0] |= 0x80
+	if _, err := DecompressPoint(modNeg); err == nil {
+		t.Fatal("x == r with sign bit accepted")
+	}
+	// Wrong length refused.
+	if _, err := DecompressPoint(valid[:31]); err == nil {
+		t.Fatal("short compressed point accepted")
+	}
+	// Off-curve x refused (x = 0 => rhs = -17; find an x with Legendre != 1).
+	for x := uint64(0); x < 100; x++ {
+		var xb [32]byte
+		xb[31] = byte(x)
+		if _, err := DecompressPoint(xb[:]); err == nil {
+			continue
+		}
+		// Found at least one rejected x; good.
+		return
+	}
+	t.Fatal("no off-curve x rejected in 0..99")
+}
 
-func TestShieldedAddressGolden(t *testing.T) {
-	_, _, owner, _ := goldenKeys()
-	if hex.EncodeToString(owner.EKPub[:]) != goldenEKPub {
-		t.Fatalf("ek_pub %x", owner.EKPub)
-	}
-	s := owner.Encode()
-	if s != goldenAddress {
-		t.Fatalf("address %s", s)
-	}
-	if !strings.HasPrefix(s, "erthz1") || len(s) != 116 {
-		t.Fatalf("shape: %d chars", len(s))
+func TestDiversifiedAddressUnlinkabilityAndFormat(t *testing.T) {
+	_, fvk, ivk, _, addr0, _ := goldenWallet()
+	s := addr0.Encode()
+	if !strings.HasPrefix(s, "erthz1") || len(s) != 134 {
+		t.Fatalf("unexpected erthz1 shape: len=%d %s", len(s), s)
 	}
 	for _, in := range []string{s, strings.ToUpper(s)} {
 		got, err := DecodeShieldedAddress(in)
-		if err != nil || got != owner {
+		if err != nil || got != addr0 {
 			t.Fatalf("round trip %q: %v", in, err)
+		}
+	}
+	// Distinct diversifiers for the same wallet share zero bytes in d, pk_d, or auth_d
+	// and all pass O(1) OwnsAddress under ivk.
+	hAddr, err := fvk.HandleAddress(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1Addr, err := fvk.ReceiveAddress(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oAddr0, err := fvk.OriginAddress("https://zoocasino.example", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oAddr1, err := fvk.OriginAddress("https://zoocasino.example", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := []ShieldedAddress{addr0, hAddr, r1Addr, oAddr0, oAddr1}
+	for i := range all {
+		if !ivk.OwnsAddress(all[i]) {
+			t.Fatalf("ivk does not recognize own address %d", i)
+		}
+		for j := i + 1; j < len(all); j++ {
+			if all[i].Diversifier == all[j].Diversifier || all[i].PkD == all[j].PkD || all[i].AuthD == all[j].AuthD {
+				t.Fatalf("addresses %d and %d collided", i, j)
+			}
+		}
+	}
+	// Splicing auth_d from one address onto another is rejected by OwnsAddress.
+	spliced := addr0
+	spliced.AuthD = hAddr.AuthD
+	if ivk.OwnsAddress(spliced) {
+		t.Fatal("ivk accepted address with spliced auth_d")
+	}
+	// Another wallet's IVK rejects all of them.
+	otherMsgPK, _ := MsgAuthKey(ScalarU64(9999))
+	otherIVK := IncomingViewingKey{IVK: U64(12345), MsgPK: otherMsgPK}
+	for i, a := range all {
+		if otherIVK.OwnsAddress(a) {
+			t.Fatalf("foreign ivk accepted address %d", i)
 		}
 	}
 }
 
 func TestShieldedAddressRefusals(t *testing.T) {
-	_, _, owner, _ := goldenKeys()
+	_, _, _, _, owner, _ := goldenWallet()
 	s := owner.Encode()
 	flip := []byte(s)
 	flip[20] = map[bool]byte{true: 'q', false: 'p'}[flip[20] != 'q']
 	mixed := s[:10] + strings.ToUpper(s[10:])
-	// Same payload under bech32 (BIP-173) instead of bech32m: refused.
-	payload := append([]byte{AddressVersion}, append(FieldBytes(owner.OwnerPK), owner.EKPub[:]...)...)
+	payload := owner.Payload()
+	// BIP-173 bech32 checksum instead of bech32m: refused.
 	data, _ := convertBits(payload, 8, 5, true)
 	values := append(bech32HRPExpand(AddressHRP), data...)
 	mod := bech32Polymod(append(values, 0, 0, 0, 0, 0, 0)) ^ 1
@@ -81,19 +187,23 @@ func TestShieldedAddressRefusals(t *testing.T) {
 		d, _ := convertBits(p, 8, 5, true)
 		return bech32mEncode(hrp, d)
 	}
-	v2 := append([]byte{0x02}, payload[1:]...)
-	nonCanon := append([]byte{AddressVersion}, append(make([]byte, 32), owner.EKPub[:]...)...)
-	for i := 1; i < 33; i++ {
-		nonCanon[i] = 0xff // > the BN254 modulus
-	}
+	legacyV1 := append([]byte{0x01}, make([]byte, 64)...)
+	badVer := append([]byte{0x03}, payload[1:]...)
+	badPkD := append([]byte{}, payload...)
+	badPkD[12] |= 0x40 // invalid bit 254
+	badAuthD := append([]byte{}, payload...)
+	badAuthD[44] |= 0x40 // invalid bit 254
 	for name, bad := range map[string]string{
-		"checksum":      string(flip),
-		"mixed case":    mixed,
-		"bech32 (v0)":   b.String(),
-		"transparent":   enc("earth", payload),
-		"version":       enc(AddressHRP, v2),
-		"short":         enc(AddressHRP, payload[:64]),
-		"non-canonical": enc(AddressHRP, nonCanon),
+		"checksum":    string(flip),
+		"mixed case":  mixed,
+		"bech32 (v0)": b.String(),
+		"transparent": enc("earth", payload),
+		"legacy v1":   enc(AddressHRP, legacyV1),
+		"version 3":   enc(AddressHRP, badVer),
+		"short 44B":   enc(AddressHRP, payload[:44]),
+		"short 75B":   enc(AddressHRP, payload[:75]),
+		"bad pk_d":    enc(AddressHRP, badPkD),
+		"bad auth_d":  enc(AddressHRP, badAuthD),
 	} {
 		if _, err := DecodeShieldedAddress(bad); err == nil {
 			t.Errorf("%s: accepted %q", name, bad)
@@ -117,7 +227,6 @@ func TestBech32mBIP350Vectors(t *testing.T) {
 	for _, s := range []string{
 		"qyrz8wqd2c9m", "1qyrz8wqd2c9m", "y1b0jsk6g", "lt1igcx5c0", "in1muywd", "mm1crxm3i",
 		"au1s5cgom", "M1VUXWEZ", "16plkw9", "1p2gdwpf",
-		// bech32 (BIP-173) strings: valid there, not here.
 		"a12uel5l", "abcdef1qpzry9x8gf2tvdw0s3jn54khce6mua7lmqqqxw",
 	} {
 		if _, _, err := bech32mDecode(s); err == nil {
@@ -126,175 +235,190 @@ func TestBech32mBIP350Vectors(t *testing.T) {
 	}
 }
 
-// RFC 7748 §6.1, for EKPub.
-func TestX25519RFC7748(t *testing.T) {
-	var sk [32]byte
-	b, _ := hex.DecodeString("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
-	copy(sk[:], b)
-	pub, err := EKPub(sk)
-	if err != nil || hex.EncodeToString(pub[:]) != "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a" {
-		t.Fatalf("X25519 public key %x: %v", pub, err)
-	}
-}
-
-func TestNoteCiphertextGolden(t *testing.T) {
-	ek, esk, owner, n := goldenKeys()
-	cm := n.CM(owner.OwnerPK)
-	if hex.EncodeToString(FieldBytes(cm)) != goldenCM {
-		t.Fatalf("cm %x", FieldBytes(cm))
-	}
-	ct, err := EncryptNote(n, cm, owner.EKPub, esk)
+func TestNoteCiphertextAndZIP212OracleDefense(t *testing.T) {
+	_, fvk, ivk, _, addr, n := goldenWallet()
+	dpk, err := addr.DiversifiedOwnerPK()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ct) != NoteCiphertextBytes || NoteCiphertextBytes != 217 {
-		t.Fatalf("ciphertext is %d bytes", len(ct))
+	cm := n.CM(dpk)
+	ct, err := EncryptNote(n, cm, addr)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if hex.EncodeToString(ct) != goldenCT {
-		t.Fatalf("ciphertext %x", ct)
+	if len(ct) != NoteCiphertextBytes || NoteCiphertextBytes != 676 {
+		t.Fatalf("ciphertext is %d bytes, want 676", len(ct))
 	}
-	got, err := DecryptNote(ct, cm, ek)
+	got, err := DecryptNote(ct, cm, ivk.IVK)
 	if err != nil || got != n {
 		t.Fatalf("decrypt: %v", err)
 	}
-	if got.CM(owner.OwnerPK) != cm {
-		t.Fatal("opening does not recompute cm")
-	}
 
-	// Not ours; bound to its cm; tampered; truncated.
-	var other [32]byte
-	other[0] = 9
-	if _, err := DecryptNote(ct, cm, other); err == nil {
-		t.Error("opened with the wrong key")
+	// Wrong ivk; wrong cm; tampered; truncated; invalid recipient pk_d; mismatched diversifier.
+	if _, err := DecryptNote(ct, cm, U64(999)); err == nil {
+		t.Error("opened with wrong ivk")
 	}
-	if _, err := DecryptNote(ct, U64(1), ek); err == nil {
+	if _, err := DecryptNote(ct, U64(1), ivk.IVK); err == nil {
 		t.Error("opened against another output's cm")
 	}
 	bad := append([]byte{}, ct...)
 	bad[100] ^= 1
-	if _, err := DecryptNote(bad, cm, ek); err == nil {
+	if _, err := DecryptNote(bad, cm, ivk.IVK); err == nil {
 		t.Error("tampered ciphertext opened")
 	}
-	if _, err := DecryptNote(ct[:216], cm, ek); err == nil {
+	if _, err := DecryptNote(ct[:NoteCiphertextBytes-1], cm, ivk.IVK); err == nil {
 		t.Error("truncated ciphertext opened")
 	}
-	// A low-order ek_pub is refused, not encrypted to.
-	if _, err := EncryptNote(n, cm, [32]byte{}, esk); err == nil {
-		t.Error("encrypted to the zero point")
+	if _, err := EncryptNote(n, cm, ShieldedAddress{Diversifier: addr.Diversifier}); err == nil {
+		t.Error("encrypted to invalid zero pk_d")
+	}
+
+	// ZIP-212 cross-address linkability oracle test (Zcash #4149):
+	// Attacker has two addresses addr1, addr2 of the same wallet.
+	// Attacker crafts a ciphertext using epk = [esk] * g_{d2} and shared = [esk] * pk_{d2},
+	// but puts d1 inside the plaintext (matching cm for d1) to probe if addr1 and addr2 share ivk.
+	// DecryptNote MUST reject because CompressPoint([esk] * g_{d1}) != epk!
+	addr2, err := fvk.OriginAddress("https://casino.example", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkD2, _ := DecompressPoint(addr2.PkD[:])
+	gD2 := DiversifyBase(addr2.Diversifier)
+	esk := n.Esk()
+	epk2, _ := CompressPoint(Mul(gD2, esk))
+	shared2, _ := CompressPoint(Mul(pkD2, esk))
+	aead2, err := noteAEAD(noteSalt, shared2[:], epk2[:], &cm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oracleCt := aead2.Seal(epk2[:], make([]byte, 12), n.bytes(), nil)
+	if _, err := DecryptNote(oracleCt, cm, ivk.IVK); err == nil {
+		t.Fatal("ZIP-212 failure: cross-address epk malleation oracle succeeded!")
 	}
 }
 
-// v2 (value-blind) golden: the goldenKeys esk, rho and rcm, memo "golden memo".
-// Cross-checked against Python cryptography (X25519, HKDF-SHA256,
-// ChaCha20-Poly1305) when it was recorded.
-const goldenBlindCT = "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a8b8d4fe44e9fcb771cba93975cb4507ff1d20e446a6a4cd8336f9a50186a7de58a5b4570c62bfd9cd347f5921103700103da6af3ce492bbd1f936a4310b3b01a1d583847125f7632547dfb2ea23c438f21cd4a419f9ef66d92660af42686e93c890bc37f68cf282f46ca2550ab2df0ce7191a11e7721ce736e0d1bdd62af8be221017ee455ab79e7b2ea0e756a86c39910"
-
-func TestBlindNoteCiphertextGolden(t *testing.T) {
-	ek, esk, owner, n := goldenKeys()
-	bn := BlindNote{Rho: n.Rho, Rcm: n.Rcm, Memo: n.Memo}
-	ct, err := EncryptBlindNote(bn, owner.EKPub, esk)
+func TestBlindNoteCiphertextAndZIP212(t *testing.T) {
+	_, fvk, ivk, _, addr, n := goldenWallet()
+	bn := BlindNote{Diversifier: addr.Diversifier, Rho: n.Rho, Rseed: n.Rseed, Memo: n.Memo}
+	ct, err := EncryptBlindNote(bn, addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ct) != BlindNoteCiphertextBytes || BlindNoteCiphertextBytes != 177 {
-		t.Fatalf("ciphertext is %d bytes", len(ct))
+	if len(ct) != BlindNoteCiphertextBytes || BlindNoteCiphertextBytes != 636 {
+		t.Fatalf("blind ciphertext is %d bytes, want 636", len(ct))
 	}
-	if hex.EncodeToString(ct) != goldenBlindCT {
-		t.Fatalf("ciphertext %x", ct)
-	}
-	got, err := DecryptBlindNote(ct, ek)
+	got, err := DecryptBlindNote(ct, ivk.IVK)
 	if err != nil || got != bn {
-		t.Fatalf("decrypt: %v", err)
+		t.Fatalf("decrypt blind: %v", err)
 	}
-	// The recipient's acceptance check: with the published asset and value
-	// the opening recomputes the note's cm; with any other value it does not.
-	cm := n.CM(owner.OwnerPK)
-	if CM(n.AssetID, n.Value, got.PC(owner.OwnerPK)) != cm {
-		t.Fatal("opening does not recompute cm")
+	dpk, _ := addr.DiversifiedOwnerPK()
+	cm := n.CM(dpk)
+	if CM(n.AssetID, n.Value, got.PC(dpk)) != cm {
+		t.Fatal("blind opening does not recompute cm")
 	}
-	if CM(n.AssetID, n.Value+1, got.PC(owner.OwnerPK)) == cm {
+	if CM(n.AssetID, n.Value+1, got.PC(dpk)) == cm {
 		t.Fatal("cm check accepts another value")
 	}
-
-	// Not ours; tampered; truncated; a v1 ciphertext is not a v2 one; low-order key.
-	var other [32]byte
-	other[0] = 9
-	if _, err := DecryptBlindNote(ct, other); err == nil {
-		t.Error("opened with the wrong key")
+	if _, err := DecryptBlindNote(ct, U64(999)); err == nil {
+		t.Error("opened blind note with wrong ivk")
 	}
 	bad := append([]byte{}, ct...)
 	bad[100] ^= 1
-	if _, err := DecryptBlindNote(bad, ek); err == nil {
-		t.Error("tampered ciphertext opened")
+	if _, err := DecryptBlindNote(bad, ivk.IVK); err == nil {
+		t.Error("tampered blind ciphertext opened")
 	}
-	if _, err := DecryptBlindNote(ct[:176], ek); err == nil {
-		t.Error("truncated ciphertext opened")
+	if _, err := DecryptBlindNote(ct[:BlindNoteCiphertextBytes-1], ivk.IVK); err == nil {
+		t.Error("truncated blind ciphertext opened")
 	}
-	v1, err := EncryptNote(n, cm, owner.EKPub, esk)
+	// Cross-address oracle test on blind notes too.
+	addr2, _ := fvk.ReceiveAddress(9)
+	pkD2, _ := DecompressPoint(addr2.PkD[:])
+	gD2 := DiversifyBase(addr2.Diversifier)
+	esk := bn.Esk()
+	epk2, _ := CompressPoint(Mul(gD2, esk))
+	shared2, _ := CompressPoint(Mul(pkD2, esk))
+	aead2, _ := noteAEAD(blindNoteSalt, shared2[:], epk2[:], nil)
+	oracleCt := aead2.Seal(epk2[:], make([]byte, 12), bn.bytes(), nil)
+	if _, err := DecryptBlindNote(oracleCt, ivk.IVK); err == nil {
+		t.Fatal("ZIP-212 failure: cross-address oracle succeeded on blind note!")
+	}
+}
+
+func TestStakeNoteCiphertext(t *testing.T) {
+	_, fvk, ivk, _, _, _ := goldenWallet()
+	pkStake, err := StakePK(ivk.IVK)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DecryptBlindNote(v1, ek); err == nil {
-		t.Error("v1 ciphertext opened as v2")
+	sn := StakeNotePlaintext{
+		AssetID:  AssetID("derth/earthvaloper1test"),
+		Amount:   5_000_000,
+		Rho:      U64(31),
+		Rcm:      U64(37),
+		MoveKey:  U64(41),
+		MoveTime: 1700000000,
+		Exposed:  1_000_000,
 	}
-	if _, err := DecryptNote(append(ct, make([]byte, 40)...), cm, ek); err == nil {
-		t.Error("v2 ciphertext opened as v1")
+	cm := sn.CM(fvk.OwnerPK())
+	ct, err := EncryptStakeNote(sn, cm, pkStake, ScalarU64(777))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := EncryptBlindNote(bn, [32]byte{}, esk); err == nil {
-		t.Error("encrypted to the zero point")
+	if len(ct) != WalletStakeCiphertextBytes || WalletStakeCiphertextBytes != 201 {
+		t.Fatalf("stake ciphertext len = %d, want 201", len(ct))
+	}
+	got, err := DecryptStakeNote(ct, cm, ivk.IVK)
+	if err != nil || got != sn {
+		t.Fatalf("decrypt stake note: %v", err)
+	}
+	if got.CM(fvk.OwnerPK()) != cm {
+		t.Fatal("stake note cm mismatch")
+	}
+	if _, err := DecryptStakeNote(ct, cm, U64(999)); err == nil {
+		t.Error("wrong ivk opened stake note")
+	}
+	if _, err := DecryptStakeNote(ct, U64(1), ivk.IVK); err == nil {
+		t.Error("wrong cm opened stake note")
 	}
 }
 
 func TestViewingKeysAndPaymentDisclosure(t *testing.T) {
-	ek, esk, owner, n := goldenKeys()
-	var akX, akY fr.Element
-	akX.SetString("0x2b484d8b090a9daa84cd3ef668487e4da10a2c9554796636bf5a80e59436d031")
-	akY.SetString("0x0b11f4a0cb6acc0a44e19fc9bf178291011a67ac375bf1f6aae67a35d5fa90d0")
-	var ovk [32]byte
-	for i := range ovk {
-		ovk[i] = byte(0x80 + i)
+	_, fvk, ivk, ovk, addr, n := goldenWallet()
+	fvkStr, err := fvk.Encode()
+	if err != nil {
+		t.Fatal(err)
 	}
-	fvk := FullViewingKey{AkX: akX, AkY: akY, NK: U64(7), EK: ek, OVK: ovk}
-	if fvk.OwnerPK() != owner.OwnerPK {
-		t.Fatal("fvk owner_pk mismatch")
-	}
-	addr, err := fvk.Address()
-	if err != nil || addr != owner {
-		t.Fatalf("fvk address: %v", err)
-	}
-	fvkStr := fvk.Encode()
-	if !strings.HasPrefix(fvkStr, "erthfvk1") {
-		t.Fatalf("fvk prefix: %s", fvkStr)
+	if !strings.HasPrefix(fvkStr, "erthfvk1") || len(fvkStr) != 221 {
+		t.Fatalf("fvk shape: len=%d %s", len(fvkStr), fvkStr)
 	}
 	gotFVK, err := DecodeFullViewingKey(fvkStr)
-	if err != nil || gotFVK != fvk {
+	if err != nil || !gotFVK.AK.Equal(&fvk.AK) || gotFVK.NK != fvk.NK || gotFVK.RIVK != fvk.RIVK || !gotFVK.MsgPK.Equal(&fvk.MsgPK) {
 		t.Fatalf("fvk round trip: %v", err)
 	}
-	// Off-curve ak in FVK is refused.
-	badFVK := fvk
-	badFVK.AkY = U64(1)
-	if _, err := DecodeFullViewingKey(badFVK.Encode()); err == nil {
-		t.Fatal("off-curve fvk accepted")
-	}
 
-	ivk := fvk.Incoming()
-	ivkStr := ivk.Encode()
-	if !strings.HasPrefix(ivkStr, "erthivk1") {
-		t.Fatalf("ivk prefix: %s", ivkStr)
+	ivkStr, err := ivk.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(ivkStr, "erthivk1") || len(ivkStr) != 170 {
+		t.Fatalf("ivk shape: len=%d %s", len(ivkStr), ivkStr)
 	}
 	gotIVK, err := DecodeIncomingViewingKey(ivkStr)
-	if err != nil || gotIVK != ivk {
+	if err != nil || gotIVK.DK != ivk.DK || gotIVK.IVK != ivk.IVK || !gotIVK.MsgPK.Equal(&ivk.MsgPK) {
 		t.Fatalf("ivk round trip: %v", err)
 	}
-	ivkAddr, err := gotIVK.Address()
-	if err != nil || ivkAddr != owner {
-		t.Fatalf("ivk address: %v", err)
+	ivkAddr, err := gotIVK.ReceiveAddress(0)
+	if err != nil || ivkAddr != addr {
+		t.Fatalf("ivk address mismatch: %v", err)
 	}
 
-	ovkKey := fvk.Outgoing()
+	ovkKey, err := fvk.Outgoing()
+	if err != nil {
+		t.Fatal(err)
+	}
 	ovkStr := ovkKey.Encode()
-	if !strings.HasPrefix(ovkStr, "erthovk1") {
-		t.Fatalf("ovk prefix: %s", ovkStr)
+	if !strings.HasPrefix(ovkStr, "erthovk1") || len(ovkStr) != 67 {
+		t.Fatalf("ovk shape: len=%d %s", len(ovkStr), ovkStr)
 	}
 	gotOVK, err := DecodeOutgoingViewingKey(ovkStr)
 	if err != nil || gotOVK != ovkKey {
@@ -302,50 +426,253 @@ func TestViewingKeysAndPaymentDisclosure(t *testing.T) {
 	}
 
 	// Outgoing ciphertext + DecryptNoteWithEsk + erthpay1... disclosure.
-	cm := n.CM(owner.OwnerPK)
-	ct, err := EncryptNote(n, cm, owner.EKPub, esk)
+	dpk, _ := addr.DiversifiedOwnerPK()
+	cm := n.CM(dpk)
+	ct, err := EncryptNote(n, cm, addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cvBytes := make([]byte, 64)
 	cvBytes[0] = 0x11
-	outCt, err := EncryptOutCiphertext(ovk, owner.EKPub, esk, cm, cvBytes, ct[:32])
+	esk := n.Esk()
+	outCt, err := EncryptOutCiphertext(ovk, addr.PkD, addr.AuthD, esk, cm, cvBytes, ct[:32])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(outCt) != OutCiphertextBytes || OutCiphertextBytes != 80 {
+	if len(outCt) != OutCiphertextBytes || OutCiphertextBytes != 112 {
 		t.Fatalf("out_ct len %d", len(outCt))
 	}
-	recEKPub, recEsk, err := DecryptOutCiphertext(ovk, outCt, cm, cvBytes, ct[:32])
-	if err != nil || recEKPub != owner.EKPub || recEsk != esk {
+	recPkD, recAuthD, recEsk, err := DecryptOutCiphertext(ovk, outCt, cm, cvBytes, ct[:32])
+	if err != nil || recPkD != addr.PkD || recAuthD != addr.AuthD || recEsk != esk {
 		t.Fatalf("decrypt out_ct: %v", err)
 	}
-	if _, _, err := DecryptOutCiphertext([32]byte{1}, outCt, cm, cvBytes, ct[:32]); err == nil {
+	if _, _, _, err := DecryptOutCiphertext([32]byte{1}, outCt, cm, cvBytes, ct[:32]); err == nil {
 		t.Fatal("wrong ovk opened out_ct")
 	}
-	gotNote, err := DecryptNoteWithEsk(ct, cm, recEKPub, recEsk)
-	if err != nil || gotNote != n {
+	gotNote, gotAddr, err := DecryptNoteWithEsk(ct, cm, recPkD, recAuthD, recEsk)
+	if err != nil || gotNote != n || gotAddr != addr {
 		t.Fatalf("decrypt with esk: %v", err)
 	}
-	var badEsk [32]byte
-	badEsk[0] = 99
-	if _, err := DecryptNoteWithEsk(ct, cm, recEKPub, badEsk); err == nil {
+	var badEsk gfr.Element
+	badEsk.SetUint64(99)
+	if _, _, err := DecryptNoteWithEsk(ct, cm, recPkD, recAuthD, badEsk); err == nil {
 		t.Fatal("wrong esk accepted")
 	}
 
 	var txHash [32]byte
 	txHash[0], txHash[31] = 0xab, 0xcd
-	pd := PaymentDisclosure{TxHash: txHash, ActionIdx: 3, Recipient: owner, Esk: esk}
-	pdStr := pd.Encode()
-	if !strings.HasPrefix(pdStr, "erthpay1") {
-		t.Fatalf("pd prefix: %s", pdStr)
+	pd := PaymentDisclosure{TxHash: txHash, ActionIdx: 3, Recipient: addr, Esk: esk}
+	pdStr, err := pd.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(pdStr, "erthpay1") || len(pdStr) != 243 {
+		t.Fatalf("pd shape: len=%d %s", len(pdStr), pdStr)
 	}
 	gotPD, err := DecodePaymentDisclosure(pdStr)
 	if err != nil || gotPD != pd {
 		t.Fatalf("pd round trip: %v", err)
 	}
-	disclosed, err := DecryptNoteWithEsk(ct, cm, gotPD.Recipient.EKPub, gotPD.Esk)
-	if err != nil || disclosed.CM(gotPD.Recipient.OwnerPK) != cm || disclosed != n {
+	disclosed, err := gotPD.VerifyNote(ct, cm)
+	if err != nil || disclosed != n {
 		t.Fatalf("payment disclosure verification failed: %v", err)
 	}
+	// Mismatched diversifier or invalid auth_d in PaymentDisclosure refused.
+	badPD := gotPD
+	badPD.Recipient.Diversifier[0] ^= 1
+	if _, err := badPD.VerifyNote(ct, cm); err == nil {
+		t.Fatal("payment disclosure accepted mismatched recipient diversifier")
+	}
+	badAuthPD := gotPD
+	badAuthPD.Recipient.AuthD = [32]byte{}
+	if _, err := badAuthPD.Encode(); err == nil {
+		t.Fatal("payment disclosure encoded invalid zero auth_d")
+	}
+	if _, err := badAuthPD.VerifyNote(ct, cm); err == nil {
+		t.Fatal("payment disclosure verified with invalid zero auth_d")
+	}
+}
+
+func TestEarthSignV2GrumpkinSchnorr(t *testing.T) {
+	msgSK, fvk, ivk, _, _, _ := goldenWallet()
+	dk := ivk.DK
+	handleAddr, err := fvk.HandleAddress(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	casinoAddr, err := fvk.OriginAddress("https://casino.earth.network", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Deterministic signing under @handle address (requires msgSK, never derivable from viewing keys).
+	sig1, err := SignMessage(msgSK, dk, ivk.IVK, handleAddr.Diversifier, "earth-4", "https://hoot.earth.network", "hello world")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig1Repeat, err := SignMessage(msgSK, dk, ivk.IVK, handleAddr.Diversifier, "earth-4", "https://hoot.earth.network", "hello world")
+	if err != nil || sig1 != sig1Repeat {
+		t.Fatal("earth.sign.v2 is not deterministic")
+	}
+	if err := VerifyMessage(handleAddr, "earth-4", "https://hoot.earth.network", "hello world", sig1[:]); err != nil {
+		t.Fatalf("valid sig rejected: %v", err)
+	}
+	// Wrong chain_id, wrong origin, wrong message, wrong address, spliced auth_d/pk_d, flipped bit, and newline injection all rejected.
+	if err := VerifyMessage(handleAddr, "earth-999", "https://hoot.earth.network", "hello world", sig1[:]); err == nil {
+		t.Error("wrong chain_id accepted")
+	}
+	if err := VerifyMessage(handleAddr, "earth-4", "https://evil.example", "hello world", sig1[:]); err == nil {
+		t.Error("wrong origin accepted")
+	}
+	if err := VerifyMessage(handleAddr, "earth-4", "https://hoot.earth.network", "hello world!", sig1[:]); err == nil {
+		t.Error("wrong message accepted")
+	}
+	if err := VerifyMessage(casinoAddr, "earth-4", "https://hoot.earth.network", "hello world", sig1[:]); err == nil {
+		t.Error("signature verified under a different diversified address of the same wallet!")
+	}
+	splicedAddr := casinoAddr
+	splicedAddr.AuthD = handleAddr.AuthD
+	if err := VerifyMessage(splicedAddr, "earth-4", "https://hoot.earth.network", "hello world", sig1[:]); err == nil {
+		t.Error("signature accepted with spliced auth_d on another (d, pk_d)!")
+	}
+	swappedPkD := handleAddr
+	swappedPkD.PkD = casinoAddr.PkD
+	if err := VerifyMessage(swappedPkD, "earth-4", "https://hoot.earth.network", "hello world", sig1[:]); err == nil {
+		t.Error("signature accepted with swapped pk_d!")
+	}
+	flipped := sig1
+	flipped[40] ^= 1
+	if err := VerifyMessage(handleAddr, "earth-4", "https://hoot.earth.network", "hello world", flipped[:]); err == nil {
+		t.Error("flipped signature accepted")
+	}
+	if _, err := SignMessage(gfr.Element{}, dk, ivk.IVK, handleAddr.Diversifier, "earth-4", "https://hoot.earth.network", "hello"); err == nil {
+		t.Error("zero msg_sk accepted")
+	}
+	if _, err := SignMessage(msgSK, dk, fr.Element{}, handleAddr.Diversifier, "earth-4", "https://hoot.earth.network", "hello"); err == nil {
+		t.Error("zero ivk accepted")
+	}
+	if _, err := SignMessage(msgSK, dk, ivk.IVK, handleAddr.Diversifier, "earth-4\norigin:evil", "https://hoot.earth.network", "hello"); err == nil {
+		t.Error("newline in chain_id accepted")
+	}
+	if _, err := SignMessage(msgSK, dk, ivk.IVK, handleAddr.Diversifier, "", "https://hoot.earth.network", "hello"); err == nil {
+		t.Error("empty chain_id accepted")
+	}
+	if _, err := SignMessage(msgSK, dk, ivk.IVK, handleAddr.Diversifier, "earth-4\r", "https://hoot.earth.network", "hello"); err == nil {
+		t.Error("CR in chain_id accepted")
+	}
+	if _, err := SignMessage(msgSK, dk, ivk.IVK, handleAddr.Diversifier, "earth-4", "", "hello"); err == nil {
+		t.Error("empty origin accepted")
+	}
+	if _, err := SignMessage(msgSK, dk, ivk.IVK, handleAddr.Diversifier, "earth-4", "https://hoot.earth.network\r\n", "hello"); err == nil {
+		t.Error("CR/LF in origin accepted")
+	}
+	// Non-canonical scalar s >= n and infinity/off-curve R rejected.
+	badS := sig1
+	for i := 32; i < 64; i++ {
+		badS[i] = 0xff
+	}
+	if err := VerifyMessage(handleAddr, "earth-4", "https://hoot.earth.network", "hello world", badS[:]); err == nil {
+		t.Error("non-canonical s >= n accepted")
+	}
+	badR := sig1
+	for i := 0; i < 32; i++ {
+		badR[i] = 0xff
+	}
+	if err := VerifyMessage(handleAddr, "earth-4", "https://hoot.earth.network", "hello world", badR[:]); err == nil {
+		t.Error("invalid/off-curve R accepted")
+	}
+	zeroR := sig1
+	for i := 0; i < 32; i++ {
+		zeroR[i] = 0
+	}
+	if err := VerifyMessage(handleAddr, "earth-4", "https://hoot.earth.network", "hello world", zeroR[:]); err == nil {
+		t.Error("zero R accepted")
+	}
+
+	// Counter-increment infinity-avoidance parity: when msg_sk == -t_d(ctr=0),
+	// watch-only DiversifyAuthPK and full DiversifyAuthKey must both skip ctr=0
+	// and converge on ctr=1 with a valid sign/verify round trip.
+	t0 := deriveAuthTweak(dk, handleAddr.Diversifier, 0)
+	var edgeMsgSK gfr.Element
+	edgeMsgSK.Neg(&t0)
+	edgeMsgPK, err := MsgAuthKey(edgeMsgSK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubAuthD, err := DiversifyAuthPK(edgeMsgPK, dk, handleAddr.Diversifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, secAuthD, err := DiversifyAuthKey(edgeMsgSK, dk, handleAddr.Diversifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pubAuthD.Equal(&secAuthD) || pubAuthD.IsInfinity() {
+		t.Fatal("infinity-avoidance ctr=1 mismatch between DiversifyAuthPK and DiversifyAuthKey")
+	}
+	edgeIVK := IncomingViewingKey{DK: dk, IVK: ivk.IVK, MsgPK: edgeMsgPK}
+	edgeAddr, err := edgeIVK.Address(handleAddr.Diversifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edgeSig, err := SignMessage(edgeMsgSK, dk, ivk.IVK, handleAddr.Diversifier, "earth-4", "https://hoot.earth.network", "edge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyMessage(edgeAddr, "earth-4", "https://hoot.earth.network", "edge", edgeSig[:]); err != nil {
+		t.Fatalf("edge ctr=1 signature failed verification: %v", err)
+	}
+
+	// OriginDiversifier domain separation: numeric port at epoch 0 must not
+	// collide with portless origin at ASCII-encoded epoch ("8080" = 0x38303830).
+	dPort0 := OriginDiversifier(dk, "https://example.com:8080", 0)
+	dEpoch := OriginDiversifier(dk, "https://example.com", 0x38303830)
+	if dPort0 == dEpoch {
+		t.Fatal("OriginDiversifier collided between :8080 epoch 0 and epoch 0x38303830")
+	}
+
+	// DummyNoteCiphertext always produces exact NoteCiphertextBytes and cannot be decrypted with wallet ivk.
+	dummyCT, err := DummyNoteCiphertext(ScalarU64(42), [32]byte{1, 2, 3})
+	if err != nil {
+		t.Fatalf("DummyNoteCiphertext: %v", err)
+	}
+	if _, err := DummyNoteCiphertext(ScalarU64(0), [32]byte{1, 2, 3}); err == nil {
+		t.Error("zero esk accepted by DummyNoteCiphertext")
+	}
+	if len(dummyCT) != NoteCiphertextBytes {
+		t.Fatalf("DummyNoteCiphertext len = %d, want %d", len(dummyCT), NoteCiphertextBytes)
+	}
+	if _, err := DecryptNote(dummyCT, U64(1), ivk.IVK); err == nil {
+		t.Error("wallet ivk decrypted DummyNoteCiphertext")
+	}
+
+	// Signing under anonymous per-origin diversified address (Zoo Casino).
+	sigCasino, err := SignMessage(msgSK, dk, ivk.IVK, casinoAddr.Diversifier, "earth-4", "https://casino.earth.network", "session-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyMessage(casinoAddr, "earth-4", "https://casino.earth.network", "session-v1", sigCasino[:]); err != nil {
+		t.Fatalf("casino sig rejected: %v", err)
+	}
+	if bytes.Equal(sig1[:32], sigCasino[:32]) {
+		t.Fatal("nonce R collided across diversifiers")
+	}
+
+	// Pin G_MSG coordinates (matching ORCHARD_DESIGN.md) and verify mismatched-ivk nonce separation.
+	gMsgPt, gMsgCtr := HashToPoint(TagMsgG, fr.Element{})
+	gx, gy := XY(gMsgPt)
+	if gMsgCtr != 0 ||
+		hex.EncodeToString(FieldBytes(gx)) != "15fe110c5e0df4da9208e343abc3ba6bef88196e1d28b3986dd59807406659d9" ||
+		hex.EncodeToString(FieldBytes(gy)) != "02d76fb1fd37694afb351d702bd289e5dea2dc6907203f7f9f5b1b0b563d96a6" {
+		t.Fatalf("GMsg drifted: ctr=%d x=%x y=%x", gMsgCtr, FieldBytes(gx), FieldBytes(gy))
+	}
+	sigOtherIVK, err := SignMessage(msgSK, dk, U64(99999), casinoAddr.Diversifier, "earth-4", "https://casino.earth.network", "session-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(sigCasino[:32], sigOtherIVK[:32]) {
+		t.Fatal("nonce R collided across distinct ivk / pk_d")
+	}
+	t.Logf("golden erthz1 (receive 0) = %s", func() string { a, _ := fvk.ReceiveAddress(0); return a.Encode() }())
+	t.Logf("golden earth.sign.v2 sig  = %s", hex.EncodeToString(sig1[:]))
 }

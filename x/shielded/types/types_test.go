@@ -68,10 +68,10 @@ func TestMsgSendValidateBasic(t *testing.T) {
 		"rk infinity":              func(m *types.MsgSend) { m.Bundle.Actions[0].Rk = make([]byte, 64) },
 		"rk short":                 func(m *types.MsgSend) { m.Bundle.Actions[0].Rk = m.Bundle.Actions[0].Rk[:63] },
 		"spend_auth_sig short":     func(m *types.MsgSend) { m.Bundle.Actions[0].SpendAuthSig = m.Bundle.Actions[0].SpendAuthSig[:95] },
-		"out_ciphertext short":     func(m *types.MsgSend) { m.Bundle.Actions[0].OutCiphertext = m.Bundle.Actions[0].OutCiphertext[:79] },
-		"out_ciphertext long":      func(m *types.MsgSend) { m.Bundle.Actions[0].OutCiphertext = make([]byte, 81) },
+		"out_ciphertext short":     func(m *types.MsgSend) { m.Bundle.Actions[0].OutCiphertext = m.Bundle.Actions[0].OutCiphertext[:privacy.OutCiphertextBytes-1] },
+		"out_ciphertext long":      func(m *types.MsgSend) { m.Bundle.Actions[0].OutCiphertext = make([]byte, privacy.OutCiphertextBytes+1) },
 		"out_ciphertext empty":     func(m *types.MsgSend) { m.Bundle.Actions[0].OutCiphertext = nil },
-		"huge ciphertext": func(m *types.MsgSend) { m.Bundle.Actions[0].Ciphertext = make([]byte, types.MaxCiphertextBytes+1) },
+		"huge ciphertext": func(m *types.MsgSend) { m.Bundle.Actions[0].Ciphertext = make([]byte, types.NoteCiphertextBytes+1) },
 		"ciphertext a byte short": func(m *types.MsgSend) {
 			m.Bundle.Actions[0].Ciphertext = m.Bundle.Actions[0].Ciphertext[:types.NoteCiphertextBytes-1]
 		},
@@ -197,11 +197,11 @@ func TestMsgShieldValidateBasic(t *testing.T) {
 		"bad pc":      {Amount: ok.Amount, Pc: bytes.Repeat([]byte{0xff}, 32), Ciphertext: ct},
 		"short pc":    {Amount: ok.Amount, Pc: pc[:31], Ciphertext: ct},
 		// The note discovery rule: every minted note carries its blind
-		// ciphertext, exactly 177 bytes.
+		// ciphertext, exactly BlindCiphertextBytes (636) bytes.
 		"no ciphertext":    {Amount: ok.Amount, Pc: pc},
-		"short ciphertext": {Amount: ok.Amount, Pc: pc, Ciphertext: ct[:176]},
-		"v1 ciphertext":    {Amount: ok.Amount, Pc: pc, Ciphertext: make([]byte, 217)},
-		"huge ciphertext":  {Amount: ok.Amount, Pc: pc, Ciphertext: make([]byte, types.MaxCiphertextBytes+1)},
+		"short ciphertext": {Amount: ok.Amount, Pc: pc, Ciphertext: ct[:types.BlindCiphertextBytes-1]},
+		"note ciphertext":  {Amount: ok.Amount, Pc: pc, Ciphertext: make([]byte, types.NoteCiphertextBytes)},
+		"huge ciphertext":  {Amount: ok.Amount, Pc: pc, Ciphertext: make([]byte, types.BlindCiphertextBytes+1)},
 	} {
 		require.Error(t, m.ValidateBasic(), name)
 	}

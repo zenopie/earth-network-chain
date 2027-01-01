@@ -211,8 +211,8 @@ var (
 	// GwVintageTotalsKey: per (validator, vintage, option) the sum of derth
 	// x percent over the vintage's live votes at the validator.
 	GwVintageTotalsKey = collections.NewPrefix(61)
-	// VintageSuppliesKey: (validator, vintage) -> the vintage's derth supply
-	// S_{v,m}; a book's derth_supply is their sum.
+	// VintageSuppliesKey: (validator, vintage) -> the vintage's raw derth supply
+	// S_{v,m}; a book's derth_supply equals sum(S_{v,m} * (book_scale / scale_m)).
 	VintageSuppliesKey = collections.NewPrefix(62)
 	// RetiredVintagesKey: (validator, vintage) -> RetiredVintage, until its
 	// notes have withdrawn it all.

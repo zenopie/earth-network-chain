@@ -252,11 +252,10 @@ func requireCanonicalEncoding(ctx sdk.Context, p *txtypes.Tx) error {
 //     map), then the action's;
 //  5. verify the action's proofs, then every binding signature, then every
 //     action proof (in parallel in a block; one at a time, stopping at the
-//     first failure, in CheckTx, where proofs seen to verify are cached)
-//     (skipped on recheck, where neither the proofs
-//     nor their public inputs can have changed; charged but not required in
-//     simulate, so a wallet can estimate a tx before proving over its final
-//     fee);
+//     first failure, in CheckTx and ReCheckTx, where proofs seen to verify
+//     are cached in VerifiedCache with immediate eviction on VK or credit
+//     vintage change; charged but not required in simulate, so a wallet can
+//     estimate a tx before proving over its final fee);
 //  6. spend the nullifiers, append the outputs, pay the fee to fee_collector
 //     (where x/earth burns half), pay an unshield's receiver, and authorize
 //     the msg and its action;

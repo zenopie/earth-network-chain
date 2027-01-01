@@ -54,8 +54,9 @@ import (
 //     completion) holding exactly its moves' shares (checkRedelegationRecord,
 //     as at genesis); no unbonding delegation is left set aside
 //     (ShelteredUnbondings is empty outside BeginBlock).
-//  11. Stake vintages: every book's derth_supply is the sum of its stored
-//     vintage supplies (each positive, none without a book; a vintage past
+//  11. Stake vintages: every book's derth_supply equals the scale-weighted sum
+//     of its stored vintage supplies (sum S_{v,m} * (book_scale / scale_m);
+//     each positive, none without a book; a vintage past
 //     its retirement time stays stored, earning, until an epoch end books
 //     it), none of them also retired; a
 //     vintage's live Groundworks votes weigh at most its supply; every

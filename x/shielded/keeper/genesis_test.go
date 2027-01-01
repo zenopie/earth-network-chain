@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"cosmossdk.io/math"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/stretchr/testify/require"
 
@@ -56,4 +57,45 @@ func TestGenesisRootRecordsVerified(t *testing.T) {
 	bad.Roots[1].Time = f.ctx.BlockTime().Add(time.Second).Unix()
 	g = fresh()
 	require.ErrorContains(t, g.k.InitGenesis(g.ctx, bad), "after genesis time")
+}
+
+func TestGenesisPendingIBCRefundsRoundTripAndValidation(t *testing.T) {
+	f := initFixture(t)
+	var pc fr.Element
+	pc.SetUint64(42)
+	rec := types.PendingIBCRefund{
+		Port:             "transfer",
+		Channel:          "channel-0",
+		Sequence:         7,
+		Denom:            "uerth",
+		Amount:           math.NewInt(500_000),
+		RefundPc:         privacy.FieldBytes(pc),
+		RefundCiphertext: shieldedtest.BlindCT("ibc-gen-refund"),
+	}
+	require.NoError(t, f.k.SetPendingIBCRefund(f.ctx, rec))
+
+	gs, err := f.k.ExportGenesis(f.ctx)
+	require.NoError(t, err)
+	require.NoError(t, gs.Validate())
+	require.Len(t, gs.PendingIbcRefunds, 1)
+
+	g := initFixtureEmpty(t, f.bank)
+	g.ctx = g.ctx.WithBlockTime(f.ctx.BlockTime()).WithBlockHeight(f.ctx.BlockHeight())
+	require.NoError(t, g.k.InitGenesis(g.ctx, *gs))
+	got, found, err := g.k.GetPendingIBCRefund(g.ctx, "transfer", "channel-0", 7)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, rec.Amount, got.Amount)
+	require.Equal(t, rec.Denom, got.Denom)
+
+	// Unadmitted denom and non-transfer port are rejected by Validate().
+	badDenom := *gs
+	badDenom.PendingIbcRefunds = []types.PendingIBCRefund{rec}
+	badDenom.PendingIbcRefunds[0].Denom = "uunregistered"
+	require.ErrorContains(t, badDenom.Validate(), "unadmitted denom")
+
+	badPort := *gs
+	badPort.PendingIbcRefunds = []types.PendingIBCRefund{rec}
+	badPort.PendingIbcRefunds[0].Port = "icahost"
+	require.ErrorContains(t, badPort.Validate(), "port must be")
 }

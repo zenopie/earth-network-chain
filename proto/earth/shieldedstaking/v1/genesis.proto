@@ -62,8 +62,8 @@ message GenesisState {
   // derth/<valoper> (the upgrade month at v1.3.0; the genesis month of a new
   // chain, set by InitGenesis when 0).
   uint32 base_vintage = 22;
-  // vintage_supplies are the stored vintages' supplies; per validator they
-  // sum to its derth_supply.
+  // vintage_supplies are the stored vintages' supplies and locked scales;
+  // per validator, sum(supply * (book_scale / scale_m)) equals derth_supply.
   repeated VintageSupply vintage_supplies = 23 [(gogoproto.nullable) = false];
   // retired_vintages are the retired vintages not fully withdrawn.
   repeated RetiredVintage retired_vintages = 24 [(gogoproto.nullable) = false];

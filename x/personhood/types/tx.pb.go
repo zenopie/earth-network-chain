@@ -130,7 +130,7 @@ var xxx_messageInfo_MsgUpdateParamsResponse proto.InternalMessageInfo
 // MsgRegister registers a passport. Private: unsigned, its fee paid by fee.
 //
 // proof is a passport circuit's UltraHonk proof and public_signals its public
-// inputs as decimal strings (positions are params). The chain verifies it,
+// inputs as decimal strings (fixed positions: types.Register*Input). The chain verifies it,
 // verifies dsc_der against the CSCA trust store and binds it to the proof's
 // dsc_key, pins current_date to block time, dedups on the passport nullifier,
 // and requires the proof's `address` input to equal
@@ -150,15 +150,15 @@ var xxx_messageInfo_MsgUpdateParamsResponse proto.InternalMessageInfo
 // leaf, mints 1 ANML to pc_anml and the registrant's half of the reward to
 // pc_erth, and, when it names affiliate_handle (a live handle: MsgBindHandle),
 // mints the referrer's half itself, to the address the handle resolves to at
-// execution: pc = PC(handle owner_pk, rho, rcm) with
+// execution: pc = PC(handle dpk, rho, rcm) with
 //
 //	rho = H(TAG_REFERRAL, nullifier, leaf_index, 0)
 //	rcm = H(TAG_REFERRAL, nullifier, leaf_index, 1)
 //
 // (zk/privacy.ReferralOpening; TAG_REFERRAL = "earth.referral", nullifier the
 // passport nullifier, leaf_index the new leaf's). The note has no ciphertext:
-// its shielded_mint event carries owner_pk, rho and rcm, and the handle
-// owner's wallet finds it by owner_pk. The registrant cannot redirect it. A
+// its shielded_mint event carries diversifier, pk_d, rho and rcm, and the handle
+// owner's wallet finds it via [ivk]*g_d == pk_d. The registrant cannot redirect it. A
 // live registration is a switch: the old leaf is zeroed and the new one
 // appended, and nothing is paid (affiliate is then not checked). A switch to
 // the idc the live registration already holds is refused (a replay).
@@ -183,7 +183,7 @@ type MsgRegister struct {
 	// pc_anml receives the registration's ANML note.
 	PcAnml []byte `protobuf:"bytes,7,opt,name=pc_anml,json=pcAnml,proto3" json:"pc_anml,omitempty"`
 	// ciphertext_anml / ciphertext_erth: each note's amount-blind v2
-	// ciphertext (zk/privacy.EncryptBlindNote), exactly 177 bytes, required.
+	// ciphertext (zk/privacy.EncryptBlindNote), exactly 636 bytes, required.
 	CiphertextAnml []byte `protobuf:"bytes,8,opt,name=ciphertext_anml,json=ciphertextAnml,proto3" json:"ciphertext_anml,omitempty"`
 	// pc_erth receives the registrant's half of the registration reward.
 	PcErth         []byte `protobuf:"bytes,9,opt,name=pc_erth,json=pcErth,proto3" json:"pc_erth,omitempty"`
@@ -373,7 +373,7 @@ type MsgClaimAnml struct {
 	Membership Membership   `protobuf:"bytes,2,opt,name=membership,proto3" json:"membership"`
 	Day        uint64       `protobuf:"varint,3,opt,name=day,proto3" json:"day,omitempty"`
 	Pc         []byte       `protobuf:"bytes,4,opt,name=pc,proto3" json:"pc,omitempty"`
-	// ciphertext is the ANML note's amount-blind v2 ciphertext, 177 bytes.
+	// ciphertext is the ANML note's amount-blind v2 ciphertext, 636 bytes.
 	Ciphertext []byte `protobuf:"bytes,5,opt,name=ciphertext,proto3" json:"ciphertext,omitempty"`
 }
 
@@ -499,17 +499,18 @@ func (m *MsgClaimAnmlResponse) GetPosition() uint64 {
 //
 // claim is proven (circuits/claim) with scopes[i] = zk/privacy.ClaimScope(
 // first_day + i) for each day and 0 for the slots after the last, and
-// max_activation the start of the UTC day before first_day: the bound a
-// MsgClaimAnml for first_day carries, which bounds every later day too.
+// max_activation set to (first_day - 1) * 86400 - 1 (the last second of the
+// day before first_day - 1), which bounds every later day too.
 //
-// sighash fields: first_day, day, pc, Bytes(ciphertext).
+// sighash fields: first_day, day, pc, Bytes(ciphertext), claim.root,
+// len(claim.nullifiers), claim.nullifiers...
 type MsgClaimAnmlDays struct {
 	Fee      types.Bundle `protobuf:"bytes,1,opt,name=fee,proto3" json:"fee"`
 	Claim    ClaimProof   `protobuf:"bytes,2,opt,name=claim,proto3" json:"claim"`
 	FirstDay uint64       `protobuf:"varint,3,opt,name=first_day,json=firstDay,proto3" json:"first_day,omitempty"`
 	Day      uint64       `protobuf:"varint,4,opt,name=day,proto3" json:"day,omitempty"`
 	Pc       []byte       `protobuf:"bytes,5,opt,name=pc,proto3" json:"pc,omitempty"`
-	// ciphertext is the ANML note's amount-blind v2 ciphertext, 177 bytes.
+	// ciphertext is the ANML note's amount-blind v2 ciphertext, 636 bytes.
 	Ciphertext []byte `protobuf:"bytes,6,opt,name=ciphertext,proto3" json:"ciphertext,omitempty"`
 }
 
@@ -653,7 +654,8 @@ func (m *MsgClaimAnmlDaysResponse) GetPosition() uint64 {
 // counts until now + caretaker_vote_seconds; the wallet refreshes it before
 // then.
 //
-// sighash fields: for each entry, option_id then percent.
+// sighash fields: for each entry, option_id then percent, followed by
+// membership.root, membership.nullifier, max_predecessor.
 type MsgSetCaretaker struct {
 	Fee         types.Bundle              `protobuf:"bytes,1,opt,name=fee,proto3" json:"fee"`
 	Membership  Membership                `protobuf:"bytes,2,opt,name=membership,proto3" json:"membership"`
@@ -779,7 +781,7 @@ func (m *MsgSetCaretakerResponse) GetExpiresAt() int64 {
 // one away. old_nullifier may never cast a split again. The proof binds this
 // msg's sighash.
 //
-// sighash fields: none beyond the fee bundle's.
+// sighash fields: move.root, move.old_nullifier, move.new_nullifier.
 type MsgMoveCaretaker struct {
 	Fee  types.Bundle `protobuf:"bytes,1,opt,name=fee,proto3" json:"fee"`
 	Move MoveProof    `protobuf:"bytes,2,opt,name=move,proto3" json:"move"`
@@ -902,12 +904,13 @@ func (m *MsgMoveCaretakerResponse) GetExpiresAt() int64 {
 // A handle held by another nullifier (live, or in its renewal period) is
 // refused.
 //
-// address is the shielded address (zk/privacy: bech32m "erthz1...", owner_pk
-// and ek_pub), canonical lowercase. No consent is needed: naming someone
-// else's shielded address only sends the binder's referrals to them.
+// address is the diversified shielded address (zk/privacy: bech32m "erthz1...",
+// 0x02 || diversifier(11) || pk_d(32) || auth_d(32)), canonical lowercase. No consent is needed:
+// naming someone else's shielded address only sends the binder's referrals to them.
 //
-// sighash fields: Bytes(handle), owner_pk, Bytes(ek_pub) (Bytes of nothing,
-// 0 and Bytes of nothing for a release).
+// sighash fields: Bytes(handle), Fr(diversifier), Bytes(pk_d), Bytes(auth_d)
+// (Bytes of nothing, 0, Bytes of nothing and Bytes of nothing for a release),
+// followed by membership.root, membership.nullifier, max_predecessor.
 type MsgBindHandle struct {
 	Fee        types.Bundle `protobuf:"bytes,1,opt,name=fee,proto3" json:"fee"`
 	Membership Membership   `protobuf:"bytes,2,opt,name=membership,proto3" json:"membership"`
@@ -1042,7 +1045,7 @@ func (m *MsgBindHandleResponse) GetExpiresAt() int64 {
 // one away. old_nullifier may never claim a handle again. The proof binds
 // this msg's sighash, and so the handle.
 //
-// sighash fields: Bytes(handle).
+// sighash fields: Bytes(handle), move.root, move.old_nullifier, move.new_nullifier.
 type MsgMoveHandle struct {
 	Fee    types.Bundle `protobuf:"bytes,1,opt,name=fee,proto3" json:"fee"`
 	Move   MoveProof    `protobuf:"bytes,2,opt,name=move,proto3" json:"move"`

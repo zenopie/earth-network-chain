@@ -47,23 +47,12 @@ type Upgrade struct {
 //	    StoreUpgrades: storetypes.StoreUpgrades{Added: []string{"newmodule"}},
 //	}
 //
-// earth-3 launches from a fresh genesis with Orchard-grade viewing keys
-// (Grumpkin spend-authorization keys, outgoing viewing ciphertexts, and
-// per-tx payment disclosures), claim/wasm_vault baked into genesis, and zero
-// min_delegation.
-var Upgrades = []Upgrade{
-	{
-		Name: "v3.1.0",
-		CreateHandler: func(app *App) upgradetypes.UpgradeHandler {
-			return func(ctx context.Context, _ upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
-				if err := app.AllocationKeeper.MigrateOptionTitles(ctx); err != nil {
-					return nil, err
-				}
-				return app.ModuleManager.RunMigrations(ctx, app.Configurator(), fromVM)
-			}
-		},
-	},
-}
+// earth-4 launches from a fresh genesis with Orchard-style diversified shielded
+// addresses (single-curve Grumpkin, 11-byte diversifiers, ZIP-212 rseed note
+// encryption, ZIP-302 512-byte encrypted memos, earth.sign.v2 Grumpkin Schnorr
+// with chain_id envelope), native Shielded IBC + PFM, allocation option titles
+// native from height 1, and claim/wasm_vault baked into genesis.
+var Upgrades = []Upgrade{}
 
 // setupUpgrades registers the upgrade handlers and, if the node is restarting
 // into a pending upgrade, installs the store loader that applies its

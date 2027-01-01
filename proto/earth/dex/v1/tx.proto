@@ -141,7 +141,7 @@ message MsgRemoveLiquidity {
   // shielded-only (ANML): required there, refused anywhere else. The ERTH leg
   // is paid to creator as usual. 32 bytes, zk/privacy.PC.
   bytes pc = 4;
-  // ciphertext is the token note's amount-blind v2 ciphertext (177 bytes),
+  // ciphertext is the token note's amount-blind v2 ciphertext (636 bytes),
   // required with pc.
   bytes ciphertext = 5;
 }
@@ -239,7 +239,7 @@ message MsgClaimLiquidityAuctionResponse {
 // output would fall below min_amount_out the whole tx fails and nothing is
 // spent. Only the amounts and the pools are visible.
 //
-// ciphertext is the output note's amount-blind v2 ciphertext (177 bytes).
+// ciphertext is the output note's amount-blind v2 ciphertext (636 bytes).
 //
 // sighash fields: Bytes(denom_in), amount_in, Bytes(denom_out),
 // min_amount_out, pc, Bytes(ciphertext).
@@ -299,7 +299,7 @@ message MsgBuyAnmlResponse {
 // The deposit runs in the private ante, atomically with the spend: below
 // min_shares the whole tx fails and nothing is spent.
 //
-// share_ciphertext and refund_ciphertext are amount-blind v2 ciphertexts (177
+// share_ciphertext and refund_ciphertext are amount-blind v2 ciphertexts (636
 // bytes); the refund ciphertext serves both refund notes (same pc).
 //
 // sighash fields: pool_id, Bytes(min_shares), share_pc,
@@ -346,7 +346,7 @@ message MsgAddLiquidityShieldedResponse {
 // Runs in the private ante, atomically with the spend.
 //
 // The fee is the bundle's uerth balance. erth_ciphertext and
-// token_ciphertext are amount-blind v2 ciphertexts (177 bytes).
+// token_ciphertext are amount-blind v2 ciphertexts (636 bytes).
 //
 // sighash fields: pool_id, erth_pc, Bytes(erth_ciphertext), token_pc,
 // Bytes(token_ciphertext).

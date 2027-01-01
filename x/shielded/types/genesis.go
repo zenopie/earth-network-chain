@@ -130,6 +130,35 @@ func (gs GenesisState) Validate() error {
 		}
 		vaultSeen[key] = true
 	}
+	ibcSeen := map[string]bool{}
+	for i, r := range gs.PendingIbcRefunds {
+		if r.Port != "transfer" || r.Channel == "" || len(r.Channel) > 128 || r.Sequence == 0 {
+			return fmt.Errorf("pending_ibc_refunds[%d]: port must be %q, channel 1..128 bytes, and sequence positive", i, "transfer")
+		}
+		if err := sdk.ValidateDenom(r.Denom); err != nil {
+			return fmt.Errorf("pending_ibc_refunds[%d]: invalid denom %q: %w", i, r.Denom, err)
+		}
+		if !denoms[r.Denom] {
+			return fmt.Errorf("pending_ibc_refunds[%d]: unadmitted denom %q", i, r.Denom)
+		}
+		if r.Amount.IsNil() || !r.Amount.IsPositive() {
+			return fmt.Errorf("pending_ibc_refunds[%d]: amount must be positive", i)
+		}
+		if _, err := SplitNoteValues(r.Amount); err != nil {
+			return fmt.Errorf("pending_ibc_refunds[%d]: invalid refund amount %s: %w", i, r.Amount, err)
+		}
+		if _, err := privacy.FieldFromBytes(r.RefundPc); err != nil {
+			return fmt.Errorf("pending_ibc_refunds[%d]: invalid refund_pc: %w", i, err)
+		}
+		if err := CheckBlindCiphertext("refund_ciphertext", r.RefundCiphertext); err != nil {
+			return fmt.Errorf("pending_ibc_refunds[%d]: %w", i, err)
+		}
+		key := fmt.Sprintf("%s\x00%s\x00%d", r.Port, r.Channel, r.Sequence)
+		if ibcSeen[key] {
+			return fmt.Errorf("pending_ibc_refunds[%d]: duplicate entry for (%s, %s, %d)", i, r.Port, r.Channel, r.Sequence)
+		}
+		ibcSeen[key] = true
+	}
 	return nil
 }
 

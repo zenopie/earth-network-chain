@@ -190,3 +190,14 @@ func (q queryServer) VaultBalances(ctx context.Context, req *types.QueryVaultBal
 	}
 	return &types.QueryVaultBalancesResponse{Balances: out}, nil
 }
+
+func (q queryServer) ShieldedIBC(_ context.Context, req *types.QueryShieldedIBCRequest) (*types.QueryShieldedIBCResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "invalid request")
+	}
+	addr, err := q.k.addressCodec.BytesToString(q.k.shieldedIBCAddr)
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	return &types.QueryShieldedIBCResponse{Address: addr}, nil
+}

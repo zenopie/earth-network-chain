@@ -29,4 +29,6 @@ message GenesisState {
   // vault_balances holds every CosmWasm contract's escrowed balance inside
   // wasm_vault. Per-denom sums must match wasm_vault's bank balance.
   repeated ContractVaultBalance vault_balances = 7 [(gogoproto.nullable) = false];
+  // pending_ibc_refunds holds in-flight MsgSendIBC transfers awaiting ack or timeout.
+  repeated PendingIBCRefund pending_ibc_refunds = 8 [(gogoproto.nullable) = false];
 }

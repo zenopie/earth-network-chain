@@ -33,6 +33,7 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 				},
 				{RpcMethod: "Assets", Use: "assets", Short: "List the denoms admitted to the pool"},
 				{RpcMethod: "Turnstiles", Use: "turnstiles", Short: "Show what has entered and left the pool per denom"},
+				{RpcMethod: "ShieldedIBC", Use: "ibc", Short: "Show the shielded_ibc module address for anonymous inbound IBC shielding"},
 			},
 		},
 		Tx: &autocliv1.ServiceCommandDescriptor{
@@ -41,12 +42,14 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 				{RpcMethod: "UpdateParams", Skip: true},
 				{RpcMethod: "RegisterAsset", Skip: true},
 				{RpcMethod: "Send", Skip: true},
+				{RpcMethod: "ExecuteContractPrivate", Skip: true},
+				{RpcMethod: "SendIBC", Skip: true},
 				{
 					RpcMethod: "Shield",
 					Use:       "shield [amount] [pc-base64] [ciphertext-base64]",
 					Short:     "Move coins into the shielded pool as a note to pc",
 					Long: "Move coins into the shielded pool as a note to pc, with the note's " +
-						"177-byte amount-blind ciphertext (zk/privacy EncryptBlindNote), " +
+						"636-byte amount-blind ciphertext (zk/privacy EncryptBlindNote), " +
 						"which a wallet builds from the owner's shielded address.",
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{
 						{ProtoField: "amount"}, {ProtoField: "pc"}, {ProtoField: "ciphertext"},

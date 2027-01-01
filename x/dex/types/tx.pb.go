@@ -376,7 +376,7 @@ type MsgRemoveLiquidity struct {
 	// shielded-only (ANML): required there, refused anywhere else. The ERTH leg
 	// is paid to creator as usual. 32 bytes, zk/privacy.PC.
 	Pc []byte `protobuf:"bytes,4,opt,name=pc,proto3" json:"pc,omitempty"`
-	// ciphertext is the token note's amount-blind v2 ciphertext (177 bytes),
+	// ciphertext is the token note's amount-blind v2 ciphertext (636 bytes),
 	// required with pc.
 	Ciphertext []byte `protobuf:"bytes,5,opt,name=ciphertext,proto3" json:"ciphertext,omitempty"`
 }
@@ -936,7 +936,7 @@ func (m *MsgClaimLiquidityAuctionResponse) GetAmount() types.Coin {
 // output would fall below min_amount_out the whole tx fails and nothing is
 // spent. Only the amounts and the pools are visible.
 //
-// ciphertext is the output note's amount-blind v2 ciphertext (177 bytes).
+// ciphertext is the output note's amount-blind v2 ciphertext (636 bytes).
 //
 // sighash fields: Bytes(denom_in), amount_in, Bytes(denom_out),
 // min_amount_out, pc, Bytes(ciphertext).
@@ -1235,7 +1235,7 @@ func (m *MsgBuyAnmlResponse) GetPosition() uint64 {
 // The deposit runs in the private ante, atomically with the spend: below
 // min_shares the whole tx fails and nothing is spent.
 //
-// share_ciphertext and refund_ciphertext are amount-blind v2 ciphertexts (177
+// share_ciphertext and refund_ciphertext are amount-blind v2 ciphertexts (636
 // bytes); the refund ciphertext serves both refund notes (same pc).
 //
 // sighash fields: pool_id, Bytes(min_shares), share_pc,
@@ -1425,7 +1425,7 @@ func (m *MsgAddLiquidityShieldedResponse) GetSharePosition() uint64 {
 // Runs in the private ante, atomically with the spend.
 //
 // The fee is the bundle's uerth balance. erth_ciphertext and
-// token_ciphertext are amount-blind v2 ciphertexts (177 bytes).
+// token_ciphertext are amount-blind v2 ciphertexts (636 bytes).
 //
 // sighash fields: pool_id, erth_pc, Bytes(erth_ciphertext), token_pc,
 // Bytes(token_ciphertext).

@@ -19,15 +19,16 @@ import (
 // cm against the published amount. One
 // exception, an open note (Keeper.MintOpenNote: the referral note the chain
 // mints to a referrer handle's address): no ciphertext; its shielded_mint
-// event carries owner_pk, rho and rcm, and the wallet takes the notes whose
-// owner_pk is its own (pc and cm recomputed and checked as usual).
+// event carries diversifier, pk_d, rho and rcm, and the wallet takes the notes
+// whose pk_d == CompressPoint([ivk]*g_d) (dpk, pc and cm recomputed and checked
+// as usual).
 const BlindCiphertextBytes = privacy.BlindNoteCiphertextBytes
 
 // NoteCiphertextBytes is every bundle action's output ciphertext length: a
-// v1 note ciphertext (zk/privacy.EncryptNote), dummy outputs included (a
-// dummy is encrypted to a throwaway key). One length, so an output's
-// ciphertext says nothing about what kind of output it is, and a relayer or
-// wallet bug cannot pad or shorten it.
+// v2 note ciphertext (zk/privacy.EncryptNote, 512-byte ZIP-302 memo), dummy
+// outputs included (a dummy is encrypted to a throwaway key). One length, so
+// an output's ciphertext says nothing about what kind of output it is, and a
+// relayer or wallet bug cannot pad or shorten it.
 const NoteCiphertextBytes = privacy.NoteCiphertextBytes
 
 // CheckBlindCiphertext refuses a minted note's ciphertext that is not
@@ -92,9 +93,9 @@ func SplitNoteValues(v sdkmath.Int) ([]uint64, error) {
 // One fee rule: every private msg pays its fee out of its bundles' uerth
 // balance. The fee is that balance less the uerth the msg itself moves
 // (FeeAfter): a delegation's amount, a swap's amount in when it swaps uerth,
-// an LP deposit's ERTH leg, and nothing for every other msg. One exception
-// names its fee explicitly: MsgSend, whose uerth beyond the fee is unshielded
-// to its receiver.
+// an LP deposit's ERTH leg, and nothing for every other fee-only msg.
+// MsgSend, MsgExecuteContractPrivate, and MsgSendIBC each name `fee`
+// explicitly; their uerth beyond `fee` is released to their destination.
 
 // UerthBalance is the sum of msg's bundles' uerth balances (saturating; an
 // overflow is refused by Remainders).

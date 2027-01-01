@@ -10,6 +10,7 @@ import (
 	personhoodtypes "github.com/earth-network/earth/x/personhood/types"
 	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
 	"github.com/earth-network/earth/zk/orchard"
+	"github.com/earth-network/earth/zk/privacy"
 )
 
 // mempoolMaxTxBytes is CometBFT's default [mempool] max_tx_bytes: the largest
@@ -37,9 +38,9 @@ func maxBundle(actions int) shieldedtypes.Bundle {
 			Anchor: make([]byte, 32), Nullifier: make([]byte, 32), Commitment: make([]byte, 32),
 			Cv: make([]byte, shieldedtypes.CvBytes), Rk: make([]byte, shieldedtypes.CvBytes),
 			SpendAuthSig: make([]byte, orchard.SpendAuthSigSize),
-			Ciphertext:   make([]byte, shieldedtypes.MaxCiphertextBytes),
-			OutCiphertext: make([]byte, 80),
-			Proof:        make([]byte, shieldedtypes.ProofBytes),
+			Ciphertext:    make([]byte, shieldedtypes.NoteCiphertextBytes),
+			OutCiphertext: make([]byte, privacy.OutCiphertextBytes),
+			Proof:         make([]byte, shieldedtypes.ProofBytes),
 		})
 	}
 	return b
@@ -90,8 +91,8 @@ func TestBlockSizeLimits(t *testing.T) {
 	reg := personhoodtypes.MsgRegister{
 		Fee: maxBundle(orchard.MaxActions), Proof: make([]byte, shieldedtypes.ProofBytes), PublicSignals: signals,
 		SignatureAlgorithm: string(bytes.Repeat([]byte("x"), 64)), DscDer: make([]byte, personhoodtypes.MaxDscDerBytes),
-		Idc: make([]byte, 32), PcAnml: make([]byte, 32), CiphertextAnml: make([]byte, 177), PcErth: make([]byte, 32),
-		CiphertextErth: make([]byte, 177), AffiliateHandle: string(bytes.Repeat([]byte("h"), 64)),
+		Idc: make([]byte, 32), PcAnml: make([]byte, 32), CiphertextAnml: make([]byte, shieldedtypes.BlindCiphertextBytes), PcErth: make([]byte, 32),
+		CiphertextErth: make([]byte, shieldedtypes.BlindCiphertextBytes), AffiliateHandle: string(bytes.Repeat([]byte("h"), 64)),
 	}
 	store := wasmtypes.MsgStoreCode{Sender: send.Receiver, WASMByteCode: make([]byte, wasmtypes.MaxWasmSize)}
 

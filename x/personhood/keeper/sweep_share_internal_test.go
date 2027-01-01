@@ -21,8 +21,10 @@ func seedLapsed(t *testing.T, k Keeper, ctx sdk.Context, n int) {
 	for i := 0; i < n; i++ {
 		nf := privacy.FieldBytes(privacy.U64(uint64(10_000 + i)))
 		require.NoError(t, k.CaretakerExpiry.Set(ctx, collections.Join(at, nf)))
+		pkD, _ := privacy.CompressPoint(privacy.GSpend)
+		authD, _ := privacy.CompressPoint(privacy.GMsg)
 		require.NoError(t, k.putHandle(ctx, types.Handle{Handle: fmt.Sprintf("h%05d", i), Nullifier: nf, ExpiresAt: released,
-			OwnerPk: make([]byte, 32), EkPub: make([]byte, 32)}))
+			Diversifier: make([]byte, privacy.DiversifierBytes), PkD: pkD[:], AuthD: authD[:]}))
 	}
 }
 

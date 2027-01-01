@@ -54,6 +54,12 @@ service Query {
   rpc VaultBalances(QueryVaultBalancesRequest) returns (QueryVaultBalancesResponse) {
     option (google.api.http).get = "/earth/shielded/v1/vault/{contract}";
   }
+
+  // ShieldedIBC returns the canonical shielded_ibc module account address used
+  // as the anonymous IBC receiver for earth_shield incoming packets.
+  rpc ShieldedIBC(QueryShieldedIBCRequest) returns (QueryShieldedIBCResponse) {
+    option (google.api.http).get = "/earth/shielded/v1/ibc";
+  }
 }
 
 // QueryParamsRequest is the request type for Query/Params.
@@ -149,4 +155,12 @@ message QueryVaultBalancesRequest {
 // QueryVaultBalancesResponse returns the contract's non-zero vault balances.
 message QueryVaultBalancesResponse {
   repeated ContractVaultBalance balances = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryShieldedIBCRequest queries the shielded_ibc module account address.
+message QueryShieldedIBCRequest {}
+
+// QueryShieldedIBCResponse returns the canonical shielded_ibc module address.
+message QueryShieldedIBCResponse {
+  string address = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
 }

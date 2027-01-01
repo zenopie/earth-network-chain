@@ -33,6 +33,12 @@ service Msg {
   // shielded-only denoms such as uanml) to the contract's wasm_vault balance.
   // Unsigned; see MsgExecuteContractPrivate.
   rpc ExecuteContractPrivate(MsgExecuteContractPrivate) returns (MsgExecuteContractPrivateResponse);
+
+  // SendIBC spends shielded notes through a bundle to transfer a single
+  // released coin over ICS-20 IBC from the anonymous shielded_ibc module
+  // account, automatically refunding into the shielded pool on timeout or
+  // error acknowledgement. Unsigned; see MsgSendIBC.
+  rpc SendIBC(MsgSendIBC) returns (MsgSendIBCResponse);
 }
 
 // MsgUpdateParams is the Msg/UpdateParams request type.
@@ -84,12 +90,12 @@ message MsgShield {
     (gogoproto.nullable) = false,
     (amino.dont_omitempty) = true
   ];
-  // pc = H(TAG_PC, owner_pk, rho, rcm), 32 bytes.
+  // pc = H(TAG_PC, dpk, rho, rcm), 32 bytes.
   bytes pc = 3;
   // ciphertext is the note's amount-blind v2 ciphertext (zk/privacy
-  // EncryptBlindNote: rho, rcm, memo to the owner's ek_pub), exactly 177
-  // bytes. Required: every note the chain mints to a hidden owner carries
-  // one, so a wallet finds every note by trial decryption alone.
+  // EncryptBlindNote: d, rho, rseed, 512B memo), exactly 636 bytes. Required:
+  // every note the chain mints to a hidden owner carries one, so a wallet finds
+  // every note by trial decryption alone.
   bytes ciphertext = 4;
 }
 
@@ -155,7 +161,7 @@ message MsgExecuteContractPrivate {
   uint64 wasm_gas_limit = 4;
   // fee is the uerth the bundle pays to fee_collector; must equal the tx fee.
   uint64 fee = 5;
-  // refund_pc (32-byte BN254 field element) and refund_ciphertext (177-byte
+  // refund_pc (32-byte BN254 field element) and refund_ciphertext (636-byte
   // amount-blind v2 ciphertext) receive an automatic shielded refund if
   // execution reverts in FinalizeBlock. Required when the bundle releases any
   // balance beyond fee; must be empty otherwise.
@@ -171,4 +177,51 @@ message MsgExecuteContractPrivateResponse {
   repeated uint64 positions = 2;
   bool refunded = 3;
   repeated uint64 refund_positions = 4;
+}
+
+// MsgSendIBC spends shielded notes through one bundle to transfer a single
+// released coin over ICS-20 IBC from the anonymous shielded_ibc module account,
+// never exposing any transparent user address. Unsigned (x/tx CustomGetSigner
+// returns empty), pays uerth fee out of the bundle, and records (source_port,
+// source_channel, sequence) -> (refund_pc, refund_ciphertext) so any IBC timeout
+// or error acknowledgement automatically refunds the coins straight back into
+// the shielded pool as fresh shielded note(s).
+//
+// sighash = zk/orchard.Sighash("/earth.shielded.v1.MsgSendIBC", chain_id,
+// tx fields, [bundle], Bytes(source_port), Bytes(source_channel),
+// Bytes(receiver), U64(timeout_revision_number), U64(timeout_revision_height),
+// U64(timeout_timestamp), Bytes(memo), U64(fee), Bytes(refund_pc),
+// Bytes(refund_ciphertext)).
+message MsgSendIBC {
+  Bundle bundle = 1 [(gogoproto.nullable) = false];
+  // source_port is the ICS-20 source port ("transfer").
+  string source_port = 2;
+  // source_channel is the open ICS-20 channel id on Earth (e.g. "channel-0").
+  string source_channel = 3;
+  // receiver is the counterparty chain recipient address.
+  string receiver = 4;
+  // timeout_revision_number and timeout_revision_height specify the IBC client
+  // timeout height (both 0 to rely solely on timeout_timestamp).
+  uint64 timeout_revision_number = 5;
+  uint64 timeout_revision_height = 6;
+  // timeout_timestamp is the IBC timeout in unix nanoseconds (0 if using
+  // timeout_revision_height). At least one of height or timestamp must be set.
+  uint64 timeout_timestamp = 7;
+  // memo is an optional ICS-20 packet memo (e.g. remote PFM forward or
+  // earth_shield payload), up to MaxPrivateIBCMemoBytes (4096).
+  string memo = 8;
+  // fee is the uerth the bundle pays to fee_collector; must equal the tx fee.
+  uint64 fee = 9;
+  // refund_pc (32-byte BN254 field element) and refund_ciphertext (636-byte
+  // amount-blind v2 ciphertext) receive an automatic shielded refund if the
+  // outbound IBC packet times out or receives an error acknowledgement.
+  bytes refund_pc = 10;
+  bytes refund_ciphertext = 11;
+}
+
+// MsgSendIBCResponse returns the bundle's output note positions and the sent
+// IBC packet sequence number.
+message MsgSendIBCResponse {
+  repeated uint64 positions = 1;
+  uint64 sequence = 2;
 }

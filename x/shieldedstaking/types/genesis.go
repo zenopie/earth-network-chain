@@ -406,8 +406,10 @@ func (gs GenesisState) validateMoves() error {
 
 // validateVintages: the base vintage is 0 (a new chain: InitGenesis takes
 // the genesis month) or a vintage; every vintage supply names a canonical
-// validator with a book, a vintage and a positive supply, once, and a book's
-// vintage supplies sum to its derth_supply; every move names 0 (the base) or
+// validator with a book, a vintage, a valid power-of-10 scale <= book_scale,
+// and a non-negative supply (positive unless carrying a locked scale > 0),
+// once, and a book's scale-weighted vintage supplies
+// sum S_{v,m} * (book_scale / scale_m) equal its derth_supply; every move names 0 (the base) or
 // a vintage; every retired vintage names a canonical validator and a
 // vintage, once and not also supplied, with 0 < remaining_supply <= supply, remaining_value <=
 // value, and a held payout (no pc) of exactly remaining_value when that is

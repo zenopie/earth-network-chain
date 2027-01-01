@@ -15,7 +15,7 @@ import (
 //
 //	charge PrivateMsgGas + PrivateActionGas
 //	bundle state checks, CheckPrivateAction
-//	VerifyPrivateAction, then binding signatures and action proofs  (not on recheck or simulate)
+//	VerifyPrivateAction, then binding signatures and action proofs  (re-checked via VerifiedCache on recheck; skipped in simulate)
 //	spend, append, pay the fee; record the authorization
 //
 // Nothing is written until every check and both proofs have passed, so a tx

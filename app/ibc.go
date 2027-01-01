@@ -34,6 +34,11 @@ import (
 	ibckeeper "github.com/cosmos/ibc-go/v10/modules/core/keeper"
 	solomachine "github.com/cosmos/ibc-go/v10/modules/light-clients/06-solomachine"
 	ibctm "github.com/cosmos/ibc-go/v10/modules/light-clients/07-tendermint"
+	"github.com/cosmos/ibc-apps/middleware/packet-forward-middleware/v10/packetforward"
+	packetforwardkeeper "github.com/cosmos/ibc-apps/middleware/packet-forward-middleware/v10/packetforward/keeper"
+	packetforwardtypes "github.com/cosmos/ibc-apps/middleware/packet-forward-middleware/v10/packetforward/types"
+
+	shieldedmoduletypes "github.com/earth-network/earth/x/shielded/types"
 )
 
 // registerIBCModules register IBC keepers and non dependency inject modules.
@@ -42,6 +47,7 @@ func (app *App) registerIBCModules(appOpts servertypes.AppOptions) error {
 	if err := app.RegisterStores(
 		storetypes.NewKVStoreKey(ibcexported.StoreKey),
 		storetypes.NewKVStoreKey(ibctransfertypes.StoreKey),
+		storetypes.NewKVStoreKey(packetforwardtypes.StoreKey),
 		storetypes.NewKVStoreKey(icahosttypes.StoreKey),
 		storetypes.NewKVStoreKey(icacontrollertypes.StoreKey),
 	); err != nil {
@@ -64,6 +70,17 @@ func (app *App) registerIBCModules(appOpts servertypes.AppOptions) error {
 		runtime.NewKVStoreService(app.GetKey(ibcexported.StoreKey)),
 		app.GetSubspace(ibcexported.ModuleName),
 		app.UpgradeKeeper,
+		govModuleAddr,
+	)
+
+	// Create Packet Forward Middleware (PFM) keeper (TransferKeeper wired below).
+	app.PacketForwardKeeper = packetforwardkeeper.NewKeeper(
+		app.appCodec,
+		runtime.NewKVStoreService(app.GetKey(packetforwardtypes.StoreKey)),
+		nil,
+		app.IBCKeeper.ChannelKeeper,
+		app.BankKeeper,
+		app.IBCKeeper.ChannelKeeper,
 		govModuleAddr,
 	)
 
@@ -135,9 +152,40 @@ func (app *App) registerIBCModules(appOpts servertypes.AppOptions) error {
 	//
 	// The callback contract sees the middleware through cappedCallbacks, which
 	// bounds what one callback may emit (app/result_cap.go).
+	// Build transferStack from bottom to top:
+	//   ibctransfer -> shieldedIBCMiddleware -> ibccallbacks -> PFM
+	//
+	// shieldedIBCMiddleware sits directly above ibctransfer (below callbacks and
+	// PFM) so no untrusted callback contract ever sees ShieldedIBCDepositContext,
+	// while multi-hop PFM routes terminating on Earth can land directly into
+	// {"earth_shield": ...} notes.
 	callbackContracts := cappedCallbacks{wasmStackIBCHandler}
-	transferStack = ibccallbacks.NewIBCMiddleware(transferStack, app.IBCKeeper.ChannelKeeper, callbackContracts, wasm.DefaultMaxIBCCallbackGas)
+	transferStack = newShieldedIBCMiddleware(transferStack, app.ShieldedKeeper, app.AuthKeeper.AddressCodec())
+	transferStack = ibccallbacks.NewIBCMiddleware(transferStack, app.PacketForwardKeeper, callbackContracts, wasm.DefaultMaxIBCCallbackGas)
 	app.TransferKeeper.WithICS4Wrapper(transferStack.(porttypes.ICS4Wrapper))
+	// Wire PFM to &app.TransferKeeper AFTER WithICS4Wrapper so forwarded
+	// packets flow through ibccallbacks' ICS4Wrapper rather than a stale
+	// pre-wrap value copy of app.TransferKeeper.
+	app.PacketForwardKeeper.SetTransferKeeper(&app.TransferKeeper)
+	transferStack = packetforward.NewIBCMiddleware(
+		transferStack,
+		app.PacketForwardKeeper,
+		0,
+		packetforwardkeeper.DefaultForwardTransferPacketTimeoutTimestamp,
+	)
+
+	transferStackV2 = newShieldedIBCMiddlewareV2(transferStackV2, app.ShieldedKeeper, app.AuthKeeper.AddressCodec())
+
+	app.ShieldedKeeper.RegisterPrivateAction(
+		shieldedmoduletypes.TypeMsgSendIBC,
+		ibcPrivateActionHandler{
+			shielded:   app.ShieldedKeeper,
+			transfer:   &app.TransferKeeper,
+			channel:    app.IBCKeeper.ChannelKeeper,
+			connection: app.IBCKeeper.ConnectionKeeper,
+			client:     app.IBCKeeper.ClientKeeper,
+		},
+	)
 
 	icaControllerStack = ibccallbacks.NewIBCMiddleware(icaControllerStack, app.IBCKeeper.ChannelKeeper, callbackContracts, wasm.DefaultMaxIBCCallbackGas)
 	app.ICAControllerKeeper.WithICS4Wrapper(icaControllerStack.(porttypes.ICS4Wrapper))
@@ -178,6 +226,7 @@ func (app *App) registerIBCModules(appOpts servertypes.AppOptions) error {
 	if err := app.RegisterModules(
 		ibc.NewAppModule(app.IBCKeeper),
 		ibctransfer.NewAppModule(app.TransferKeeper),
+		packetforward.NewAppModule(app.PacketForwardKeeper, nil),
 		icamodule.NewAppModule(&app.ICAControllerKeeper, &app.ICAHostKeeper),
 		ibctm.NewAppModule(tmLightClientModule),
 		solomachine.NewAppModule(soloLightClientModule),
@@ -196,11 +245,12 @@ func (app *App) registerIBCModules(appOpts servertypes.AppOptions) error {
 // This needs to be removed after IBC supports App Wiring.
 func RegisterIBC(cdc codec.Codec) map[string]appmodule.AppModule {
 	modules := map[string]appmodule.AppModule{
-		ibcexported.ModuleName:      ibc.NewAppModule(&ibckeeper.Keeper{}),
-		ibctransfertypes.ModuleName: ibctransfer.NewAppModule(ibctransferkeeper.Keeper{}),
-		icatypes.ModuleName:         icamodule.NewAppModule(&icacontrollerkeeper.Keeper{}, &icahostkeeper.Keeper{}),
-		ibctm.ModuleName:            ibctm.NewAppModule(ibctm.NewLightClientModule(cdc, ibcclienttypes.StoreProvider{})),
-		solomachine.ModuleName:      solomachine.NewAppModule(solomachine.NewLightClientModule(cdc, ibcclienttypes.StoreProvider{})),
+		ibcexported.ModuleName:        ibc.NewAppModule(&ibckeeper.Keeper{}),
+		ibctransfertypes.ModuleName:   ibctransfer.NewAppModule(ibctransferkeeper.Keeper{}),
+		packetforwardtypes.ModuleName: packetforward.NewAppModule(&packetforwardkeeper.Keeper{}, nil),
+		icatypes.ModuleName:           icamodule.NewAppModule(&icacontrollerkeeper.Keeper{}, &icahostkeeper.Keeper{}),
+		ibctm.ModuleName:              ibctm.NewAppModule(ibctm.NewLightClientModule(cdc, ibcclienttypes.StoreProvider{})),
+		solomachine.ModuleName:        solomachine.NewAppModule(solomachine.NewLightClientModule(cdc, ibcclienttypes.StoreProvider{})),
 	}
 
 	for _, m := range modules {

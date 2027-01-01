@@ -34,7 +34,7 @@ import (
 // divided until the weight is taken), adjusted by each cast and cancel in
 // O(options). All of v's votes are one Groundworks voter
 // (types.ValidatorVoterKey) with an absolute weight on each option,
-// trunc(rate_v x sum over v's live vintages of T[v][m][o] / 100)
+// trunc(rate_v x sum over v's live vintages m of T[v][m][o] x (book_scale / scale_m) / 100)
 // (allocation.SetWeightedVoter). An epoch end, a slash or a vintage's
 // retirement re-files one voter per validator: the work grows with
 // validators (and their 13 live vintages), never with votes, so votes need

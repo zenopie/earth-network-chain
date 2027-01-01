@@ -24,10 +24,11 @@
 // short, the proto size of a msg's events and responses, every string byte
 // at the size a node's JSON answer gives it, plus EventOverhead,
 // AttributeOverhead and MsgOverhead. "Bytes" in the rules and limits below
-// are counted bytes. The ante phase is not metered (a signed tx's ante events
-// are a fixed handful, under 1 KB; a private tx's are a function of its
-// shape, 6.5 KB at most, and capped per block by
-// max_private_actions_per_block).
+// are counted bytes. The ante phase is not metered via capResult (a signed
+// tx's ante events are a fixed handful, under 1 KB; a private tx's base ante
+// events are a function of its shape and capped per block by
+// max_private_actions_per_block; MsgExecuteContractPrivate and MsgSendIBC
+// enforce their own ante result caps and excess byte gas).
 //
 //   - Gas. The first FreeBytes of a tx's msg-phase result are free (per tx,
 //     not per msg); every byte past that costs GasPerByte gas on the tx's gas

@@ -63,7 +63,7 @@ func (s stubShielded) MintNote(_ context.Context, _ string, coin sdk.Coin, _, _ 
 	}
 	return 0, nil, nil
 }
-func (s stubShielded) MintOpenNote(_ context.Context, _ string, coin sdk.Coin, _, _, _ fr.Element) (uint64, []byte, error) {
+func (s stubShielded) MintOpenNote(_ context.Context, _ string, coin sdk.Coin, _ privacy.ShieldedAddress, _, _ fr.Element) (uint64, []byte, error) {
 	if s.minted != nil {
 		*s.minted = append(*s.minted, coin)
 	}

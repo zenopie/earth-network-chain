@@ -16,6 +16,7 @@ func RegisterInterfaces(registrar codectypes.InterfaceRegistry) {
 		&MsgShield{},
 		&MsgSend{},
 		&MsgExecuteContractPrivate{},
+		&MsgSendIBC{},
 	)
 	msgservice.RegisterMsgServiceDesc(registrar, &_Msg_serviceDesc)
 }
@@ -43,4 +44,9 @@ func ProvideSendGetSigners() signing.CustomGetSigner {
 // signers to be empty.
 func ProvideExecuteContractPrivateGetSigners() signing.CustomGetSigner {
 	return NoSigners("earth.shielded.v1.MsgExecuteContractPrivate")
+}
+
+// ProvideSendIBCGetSigners declares MsgSendIBC's signers to be empty.
+func ProvideSendIBCGetSigners() signing.CustomGetSigner {
+	return NoSigners("earth.shielded.v1.MsgSendIBC")
 }

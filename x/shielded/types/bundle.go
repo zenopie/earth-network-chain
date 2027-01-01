@@ -62,7 +62,7 @@ func (b *Bundle) ValidateBasic() error {
 			return errorsmod.Wrapf(ErrInvalidBundle, "action %d: spend_auth_sig must be %d bytes", i, orchard.SpendAuthSigSize)
 		}
 		if len(a.Ciphertext) != NoteCiphertextBytes {
-			return errorsmod.Wrapf(ErrInvalidBundle, "action %d: ciphertext must be exactly %d bytes (v1 note), got %d",
+			return errorsmod.Wrapf(ErrInvalidBundle, "action %d: ciphertext must be exactly %d bytes (note v2), got %d",
 				i, NoteCiphertextBytes, len(a.Ciphertext))
 		}
 		if len(a.OutCiphertext) != privacy.OutCiphertextBytes {

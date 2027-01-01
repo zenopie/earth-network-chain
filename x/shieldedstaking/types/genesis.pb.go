@@ -75,8 +75,8 @@ type GenesisState struct {
 	// derth/<valoper> (the upgrade month at v1.3.0; the genesis month of a new
 	// chain, set by InitGenesis when 0).
 	BaseVintage uint32 `protobuf:"varint,22,opt,name=base_vintage,json=baseVintage,proto3" json:"base_vintage,omitempty"`
-	// vintage_supplies are the stored vintages' supplies; per validator they
-	// sum to its derth_supply.
+	// vintage_supplies are the stored vintages' supplies and locked scales;
+	// per validator, sum(supply * (book_scale / scale_m)) equals derth_supply.
 	VintageSupplies []VintageSupply `protobuf:"bytes,23,rep,name=vintage_supplies,json=vintageSupplies,proto3" json:"vintage_supplies"`
 	// retired_vintages are the retired vintages not fully withdrawn.
 	RetiredVintages []RetiredVintage `protobuf:"bytes,24,rep,name=retired_vintages,json=retiredVintages,proto3" json:"retired_vintages"`

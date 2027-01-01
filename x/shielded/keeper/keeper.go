@@ -76,8 +76,9 @@ type Keeper struct {
 	// block across discarded wasmd query CacheContexts (R2-H1).
 	blockWasmProofs *blockProofCounter
 
-	poolAddr      sdk.AccAddress
-	wasmVaultAddr sdk.AccAddress
+	poolAddr        sdk.AccAddress
+	wasmVaultAddr   sdk.AccAddress
+	shieldedIBCAddr sdk.AccAddress
 	// shieldedOnly are the denoms that may only move to shieldedOnlyTo.
 	shieldedOnly   map[string]bool
 	shieldedOnlyTo map[string]bool // module account address (string bytes)
@@ -117,6 +118,10 @@ type Keeper struct {
 	// VaultBalances maps (contractAddr, denom) -> escrowed balance in wasm_vault.
 	VaultBalances collections.Map[collections.Pair[string, string], math.Int]
 
+	// PendingIBCRefunds maps (port, channel, sequence) -> PendingIBCRefund for
+	// in-flight MsgSendIBC packets awaiting acknowledgement or timeout.
+	PendingIBCRefunds collections.Map[collections.Triple[string, string, uint64], types.PendingIBCRefund]
+
 	// actions are the private actions other modules attach to their private
 	// msgs, by msg type URL. A map, so the copies of Keeper that module wiring
 	// hands around share one registry. See types.PrivateActionHandler.
@@ -151,6 +156,7 @@ func NewKeeper(
 		blockWasmProofs:       &blockProofCounter{height: -1},
 		poolAddr:              authtypes.NewModuleAddress(types.ModuleName),
 		wasmVaultAddr:         authtypes.NewModuleAddress(types.WasmVaultModuleName),
+		shieldedIBCAddr:       authtypes.NewModuleAddress(types.ShieldedIBCModuleName),
 		shieldedOnly:          map[string]bool{},
 		shieldedOnlyTo:        map[string]bool{},
 		shieldedOnlyPrefixes:  map[string]map[string]bool{},
@@ -181,6 +187,9 @@ func NewKeeper(
 
 		VaultBalances: collections.NewMap(sb, types.VaultBalancesKey, "vault_balances",
 			collections.PairKeyCodec(collections.StringKey, collections.StringKey), sdk.IntValue),
+		PendingIBCRefunds: collections.NewMap(sb, types.PendingIBCRefundsKey, "pending_ibc_refunds",
+			collections.TripleKeyCodec(collections.StringKey, collections.StringKey, collections.Uint64Key),
+			codec.CollValue[types.PendingIBCRefund](cdc)),
 	}
 	for _, d := range shieldedOnlyDenoms {
 		k.shieldedOnly[d] = true

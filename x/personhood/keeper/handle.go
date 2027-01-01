@@ -17,13 +17,13 @@ import (
 )
 
 // Handles: a registered human's name in a public directory, resolving to a
-// shielded address (owner_pk, ek_pub). A wallet pays a handle by looking it
-// up and making a note to its address (a private transfer, or MsgShield):
-// the chain is only the directory. A registration may name a handle as its
-// referrer (MsgRegister affiliate_handle); the chain mints the referral note
-// itself to the address the handle resolves to, with an opening it derives
-// and publishes (privacy.ReferralOpening), so the registrant cannot redirect
-// it.
+// diversified shielded address (diversifier, pk_d, auth_d). A wallet pays a handle by
+// looking it up and making a note to its address (a private transfer, or
+// MsgShield): the chain is only the directory. A registration may name a
+// handle as its referrer (MsgRegister affiliate_handle); the chain mints the
+// referral note itself to the address the handle resolves to, with an opening
+// it derives and publishes (privacy.ReferralOpening), so the registrant cannot
+// redirect it.
 //
 // One handle per human: claimed with a membership proof in the handle scope
 // (one nullifier per identity secret), under the caretaker activation rule
@@ -194,7 +194,7 @@ func (k Keeper) applyBindHandle(ctx sdk.Context, nf []byte, handle string, addr 
 	}
 	expiresAt := ctx.BlockTime().Unix() + params.HandleLeaseSecondsOrDefault()
 	if err := k.putHandle(ctx, types.Handle{
-		Handle: handle, OwnerPk: privacy.FieldBytes(addr.OwnerPK), EkPub: addr.EKPub[:],
+		Handle: handle, Diversifier: addr.Diversifier[:], PkD: addr.PkD[:], AuthD: addr.AuthD[:],
 		Nullifier: nf, ExpiresAt: expiresAt,
 	}); err != nil {
 		return 0, err

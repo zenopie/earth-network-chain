@@ -115,3 +115,21 @@ func (k msgServer) ExecuteContractPrivate(ctx context.Context, msg *types.MsgExe
 	}
 	return out, nil
 }
+
+// SendIBC returns the result produced by the private ante's atomic execution of
+// MsgSendIBC. Refused unless the private ante verified and executed this exact
+// msg in this tx.
+func (k msgServer) SendIBC(ctx context.Context, msg *types.MsgSendIBC) (*types.MsgSendIBCResponse, error) {
+	res, executed, err := AuthorizedResult(ctx, msg)
+	if err != nil {
+		return nil, err
+	}
+	if !executed {
+		return nil, types.ErrUnauthorized.Wrap("private IBC action was not executed by ante")
+	}
+	out, ok := res.(*types.MsgSendIBCResponse)
+	if !ok {
+		return nil, types.ErrUnauthorized.Wrap("unexpected private IBC action result")
+	}
+	return out, nil
+}

@@ -1260,9 +1260,9 @@ func (m *VoteTally) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_VoteTally proto.InternalMessageInfo
 
-// VintageSupply is the derth of one stake vintage at one validator: S_{v,m}.
-// A validator's derth_supply is the sum over its stored vintages (all live
-// once the month's retirement sweep has run).
+// VintageSupply is the raw derth of one stake vintage at one validator: S_{v,m}.
+// A validator's derth_supply is sum(S_{v,m} * (book_scale / scale_m)) over its
+// stored vintages (all live once the month's retirement sweep has run).
 type VintageSupply struct {
 	Validator string `protobuf:"bytes,1,opt,name=validator,proto3" json:"validator,omitempty"`
 	// vintage is the month (YYYYMM, UTC) the stake was last checked in.
@@ -1335,8 +1335,8 @@ func (m *VintageSupply) GetScale() uint64 {
 type RetiredVintage struct {
 	Validator string `protobuf:"bytes,1,opt,name=validator,proto3" json:"validator,omitempty"`
 	Vintage   uint32 `protobuf:"varint,2,opt,name=vintage,proto3" json:"vintage,omitempty"`
-	// supply is the derth that retired; value its ERTH value then,
-	// floor(supply x B_v / S_v).
+	// supply is the raw derth that retired; value its ERTH value then,
+	// floor(supply x factor x B_v / S_v) where factor = book_scale / scale_m.
 	Supply cosmossdk_io_math.Int `protobuf:"bytes,3,opt,name=supply,proto3,customtype=cosmossdk.io/math.Int" json:"supply"`
 	Value  cosmossdk_io_math.Int `protobuf:"bytes,4,opt,name=value,proto3,customtype=cosmossdk.io/math.Int" json:"value"`
 	// payout_id is the held UnbondPayout (no pc, never paid by itself) whose

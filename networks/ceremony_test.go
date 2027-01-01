@@ -14,8 +14,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cosmos/cosmos-sdk/codec"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	cryptocodec "github.com/cosmos/cosmos-sdk/crypto/codec"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/cosmos/cosmos-sdk/types/bech32"
+	txv1beta1 "github.com/cosmos/cosmos-sdk/types/tx"
+	"github.com/cosmos/cosmos-sdk/types/tx/signing"
+	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
+	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
+	"github.com/cosmos/gogoproto/proto"
 )
 
 // The committed placeholder sources, which the launch ceremony
@@ -198,10 +206,11 @@ type gentxDoc struct {
 }
 
 type ceremonyGenesis struct {
+	ChainID     string `json:"chain_id"`
 	GenesisTime string `json:"genesis_time"`
 	AppState    struct {
 		Genutil struct {
-			GenTxs []gentxDoc `json:"gen_txs"`
+			GenTxs []json.RawMessage `json:"gen_txs"`
 		} `json:"genutil"`
 		Auth struct {
 			Accounts []struct {
@@ -234,7 +243,11 @@ func TestLaunchCeremony(t *testing.T) {
 	if len(g.AppState.Genutil.GenTxs) != 1 {
 		t.Fatalf("%d gentxs; the launch genesis has exactly one", len(g.AppState.Genutil.GenTxs))
 	}
-	tx := g.AppState.Genutil.GenTxs[0]
+	rawGenTx := g.AppState.Genutil.GenTxs[0]
+	var tx gentxDoc
+	if err := json.Unmarshal(rawGenTx, &tx); err != nil {
+		t.Fatalf("gentx JSON: %v", err)
+	}
 	if len(tx.Body.Messages) != 1 || tx.Body.Messages[0].Type != "/cosmos.staking.v1beta1.MsgCreateValidator" {
 		t.Fatalf("the gentx is not one MsgCreateValidator")
 	}
@@ -279,6 +292,11 @@ func TestLaunchCeremony(t *testing.T) {
 	if signer != operator {
 		t.Errorf("the gentx is signed by %s, not its operator %s", signer, operator)
 	}
+
+	// Verify the gentx's SIGN_MODE_DIRECT signature against g.ChainID so a
+	// gentx copied from an earlier chain (e.g. earth-3 under earth-4) fails
+	// ceremony checks before launch rather than failing InitChain at height 1.
+	sigErr := verifyGentxDirectSig(rawGenTx, g.ChainID, pkBz)
 
 	keyed := map[string]string{}
 	for _, a := range accts.Keyed {
@@ -328,6 +346,14 @@ func TestLaunchCeremony(t *testing.T) {
 	}
 
 	// The launch genesis.
+	if sigErr != nil {
+		msg := fmt.Sprintf("PENDING CEREMONY: gentx signature does not verify for chain_id %q (%v). Re-run\n"+
+			"  scripts/ceremony.sh --launch <launch.json> --genesis-time <RFC3339> --memo-peer ID@HOST:PORT --moniker NAME", g.ChainID, sigErr)
+		if os.Getenv("EARTH_REQUIRE_CEREMONY") != "" {
+			t.Fatal(msg)
+		}
+		t.Skip(msg)
+	}
 	if launch != nil && operator != launch.Operator {
 		t.Fatalf("gentx operator %s is neither the placeholder %s nor the launch operator %s", operator, placeholderOperator, launch.Operator)
 	}
@@ -392,6 +418,57 @@ func TestLaunchCeremony(t *testing.T) {
 			t.Errorf("genesis_time %s is not after the placeholder's %s: the ceremony sets the launch instant", g.GenesisTime, placeholderGenesisTime)
 		}
 	}
+}
+
+func verifyGentxDirectSig(rawGenTx json.RawMessage, chainID string, pkBz []byte) error {
+	ir := codectypes.NewInterfaceRegistry()
+	cryptocodec.RegisterInterfaces(ir)
+	stakingtypes.RegisterInterfaces(ir)
+	cdc := codec.NewProtoCodec(ir)
+	txCfg := authtx.NewTxConfig(cdc, authtx.DefaultSignModes)
+	decoded, err := txCfg.TxJSONDecoder()(rawGenTx)
+	if err != nil {
+		return fmt.Errorf("decode gentx JSON: %w", err)
+	}
+	rawBz, err := txCfg.TxEncoder()(decoded)
+	if err != nil {
+		return fmt.Errorf("encode gentx protobuf: %w", err)
+	}
+	var txRaw txv1beta1.TxRaw
+	if err := proto.Unmarshal(rawBz, &txRaw); err != nil {
+		return fmt.Errorf("unmarshal TxRaw: %w", err)
+	}
+	if len(txRaw.Signatures) != 1 {
+		return fmt.Errorf("expected 1 gentx signature, got %d", len(txRaw.Signatures))
+	}
+	var authInfo txv1beta1.AuthInfo
+	if err := proto.Unmarshal(txRaw.AuthInfoBytes, &authInfo); err != nil {
+		return fmt.Errorf("unmarshal AuthInfo: %w", err)
+	}
+	if len(authInfo.SignerInfos) != 1 {
+		return fmt.Errorf("expected 1 gentx signer_info, got %d", len(authInfo.SignerInfos))
+	}
+	if authInfo.SignerInfos[0].Sequence != 0 {
+		return fmt.Errorf("gentx signer sequence = %d, want 0", authInfo.SignerInfos[0].Sequence)
+	}
+	if authInfo.SignerInfos[0].ModeInfo.GetSingle().GetMode() != signing.SignMode_SIGN_MODE_DIRECT {
+		return fmt.Errorf("gentx sign mode = %v, want SIGN_MODE_DIRECT", authInfo.SignerInfos[0].ModeInfo.GetSingle().GetMode())
+	}
+	signDoc := &txv1beta1.SignDoc{
+		BodyBytes:     txRaw.BodyBytes,
+		AuthInfoBytes: txRaw.AuthInfoBytes,
+		ChainId:       chainID,
+		AccountNumber: 0,
+	}
+	signBytes, err := proto.Marshal(signDoc)
+	if err != nil {
+		return fmt.Errorf("marshal SignDoc: %w", err)
+	}
+	pk := &secp256k1.PubKey{Key: pkBz}
+	if !pk.VerifySignature(signBytes, txRaw.Signatures[0]) {
+		return fmt.Errorf("invalid secp256k1 signature for chain_id %q", chainID)
+	}
+	return nil
 }
 
 func TestConsensusKeyCanonical(t *testing.T) {

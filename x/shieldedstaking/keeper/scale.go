@@ -214,7 +214,7 @@ func (k Keeper) maybeBumpScale(ctx context.Context, valoper string, cur uint32) 
 }
 
 // derthForScaled is the most raw derth of a vintage with factor = bookScale/vScale
-// that `amount` uerth buys: floor(amount * S / (B * factor)), or amount when S == 0.
+// that `amount` uerth buys: floor(amount * S / (B * factor)), or floor(amount / factor) when S == 0.
 func derthForScaled(amount, backing, supply math.Int, factor uint64) (math.Int, error) {
 	if !supply.IsPositive() {
 		if factor > 1 {

@@ -394,7 +394,9 @@ func (w *wallet) fresh(denom string, value uint64) *wnote {
 	return &wnote{denom: denom, value: value, rho: ssDet("rho", w.seq), rcm: ssDet("rcm", w.seq)}
 }
 
-func (w *wallet) pc(n *wnote) fr.Element { return privacy.PC(shieldedtest.TestOwnerPK(w.nk), n.rho, n.rcm) }
+func (w *wallet) pc(n *wnote) fr.Element {
+	return privacy.PC(shieldedtest.TestDPK(w.nk, [privacy.DiversifierBytes]byte{}), n.rho, n.rcm)
+}
 
 func (w *wallet) cm(n *wnote) fr.Element {
 	return privacy.CM(privacy.AssetID(n.denom), n.value, w.pc(n))

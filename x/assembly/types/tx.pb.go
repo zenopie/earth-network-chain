@@ -39,12 +39,12 @@ const _ = proto.GoGoProtoPackageIsVersion3 // please upgrade the proto package
 // membership is proven with scope zk/privacy.ProposalScope(proposal_id, round),
 // excluded_dsc / excluded_country the proposal's subjects (a single revoked
 // Document Signer, or the one country all its revocations belong to; see
-// ProposalSubjects) and max_activation the round's opening time minus one day
-// (86400, the largest identity root window, whatever the parameter): a
-// person who switched identity after the round opened cannot vote in it
-// again. Query BallotInputs for the round's values.
+// ProposalSubjects), max_activation NoBound (2^63 - 1), and max_predecessor
+// the round's opening time minus one day (86400, the largest identity root
+// window, whatever the parameter): a person who switched identity after the
+// round opened cannot vote in it again. Query BallotInputs for the round's values.
 //
-// sighash fields: proposal_id, option.
+// sighash fields: proposal_id, option, membership.root, membership.nullifier.
 type MsgVoteProposal struct {
 	Fee        types.Bundle      `protobuf:"bytes,1,opt,name=fee,proto3" json:"fee"`
 	Membership types1.Membership `protobuf:"bytes,2,opt,name=membership,proto3" json:"membership"`
@@ -158,10 +158,11 @@ var xxx_messageInfo_MsgVoteProposalResponse proto.InternalMessageInfo
 // registration to open it.
 //
 // membership is proven with scope zk/privacy.ProposeRemovalScope(option_id,
-// today's UTC day), excluded_dsc and excluded_country 0 and max_activation the start of today
-// (UTC) minus one day (86400). Its nullifier is not recorded.
+// today's UTC day), excluded_dsc and excluded_country 0, max_activation NoBound
+// (2^63 - 1), and max_predecessor the start of today (UTC) minus one day (86400).
+// Its nullifier is not recorded.
 //
-// sighash fields: option_id.
+// sighash fields: option_id, membership.root, membership.nullifier.
 type MsgProposeRemoval struct {
 	Fee        types.Bundle      `protobuf:"bytes,1,opt,name=fee,proto3" json:"fee"`
 	Membership types1.Membership `protobuf:"bytes,2,opt,name=membership,proto3" json:"membership"`
@@ -278,10 +279,10 @@ func (m *MsgProposeRemovalResponse) GetBallotId() uint64 {
 // MsgVoteRemoval votes on an open removal ballot.
 //
 // membership is proven with scope zk/privacy.RemovalScope(ballot_id),
-// excluded_dsc and excluded_country 0 and max_activation the ballot's opening time minus
-// one day (86400).
+// excluded_dsc and excluded_country 0, max_activation NoBound (2^63 - 1), and
+// max_predecessor the ballot's opening time minus one day (86400).
 //
-// sighash fields: option_id, option.
+// sighash fields: option_id, option, membership.root, membership.nullifier.
 type MsgVoteRemoval struct {
 	Fee        types.Bundle      `protobuf:"bytes,1,opt,name=fee,proto3" json:"fee"`
 	Membership types1.Membership `protobuf:"bytes,2,opt,name=membership,proto3" json:"membership"`

@@ -21,7 +21,8 @@ import (
 //
 // A staker moves d derth/A to validator B with no unbonding gap. The stake
 // proof spends derth/A notes (v_out = d, change back to the owner); the chain
-// moves their live value u = floor(d x B_A / S_A) from A's book to B's and
+// moves their live value u = floor(d x factor_A x B_A / S_A) (factor_A =
+// book_scale_A / scale_src) from A's book to B's and
 // credits the msg's dst_derth of derth/B, checked to be at most what
 // arrived buys at B's live rate, to the owner's derth/B note: the proof's
 // credit lane spends that note (or pads) and creates the merged one,
@@ -54,7 +55,9 @@ import (
 //     by the module itself: no transitive lock, no max_entries. A slash of A
 //     for an infraction before the move reaches the entry, and through it
 //     the move's label (moves.go: the slash debt).
-//  4. B credits dst_derth <= floor(arrived x S_B / B_B), arrived being the
+//  4. B credits dst_derth <= floor(arrived x S_B / (B_B x factor_B))
+//     (floor(arrived / factor_B) when S_B == 0; factor_B = book_scale_B /
+//     scale_dst), arrived being the
 //     measured rise of B's backing (u, less x/staking's truncation):
 //     rounding, and what arrived buys beyond dst_derth, favour the book on
 //     both sides (creditDst). A bonded part of at most bondedDust (0.001
@@ -130,7 +133,7 @@ func (k Keeper) redelegateGas(ctx context.Context, m *types.MsgRedelegate) (uint
 
 // checkRedelegate refuses, read-only, what executeRedelegate would: the
 // same validator twice, a destination this module will not delegate to (or
-// whose book is settling), more derth than exists, a value or a credit below
+// whose book is settling), more derth than exists, a value u below
 // min_delegation or above one note, a credit the value does not buy, and a
 // move_time out of range. Returns the value u at the live rate.
 func (k Keeper) checkRedelegate(ctx context.Context, m *types.MsgRedelegate) (math.Int, error) {

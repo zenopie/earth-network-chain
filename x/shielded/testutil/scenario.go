@@ -47,20 +47,56 @@ func DetASK(nk fr.Element) gfr.Element {
 	return orchard.ScalarFromField(e)
 }
 
+// DetRIVK derives a deterministic rivk from nk such that DeriveIVK(TestOwnerPK(nk), rivk) != 0.
+func DetRIVK(nk fr.Element) fr.Element {
+	seed := privacy.H(privacy.AssetID("shielded-fixture/rivk"), nk)
+	_, rivk := privacy.DeriveNonZeroIVK(TestOwnerPK(nk), seed)
+	return rivk
+}
+
 // TestOwnerPK returns OwnerPK(ak_x, ak_y, nk) for a test wallet whose ASK is
-// DetASK(nk).
+// DetASK(nk). Used by owner-locked stake/vote tests and as input to DeriveIVK.
 func TestOwnerPK(nk fr.Element) fr.Element {
 	x, y := orchard.XY(orchard.SpendAuthKey(DetASK(nk)))
 	return privacy.OwnerPK(x, y, nk)
 }
 
-// Wallet is a spending key, nullifier key, note-encryption key and outgoing
-// viewing key.
+// TestIVK returns DeriveIVK(TestOwnerPK(nk), DetRIVK(nk)) for a test wallet.
+func TestIVK(nk fr.Element) fr.Element {
+	return privacy.DeriveIVK(TestOwnerPK(nk), DetRIVK(nk))
+}
+
+// DetMsgSK derives a deterministic non-zero Grumpkin message-signing secret
+// from nk for test wallets that don't set an explicit MsgSK.
+func DetMsgSK(nk fr.Element) gfr.Element {
+	e := privacy.H(privacy.AssetID("shielded-fixture/msg_sk"), nk)
+	if e.IsZero() {
+		e.SetOne()
+	}
+	return orchard.ScalarFromField(e)
+}
+
+// TestAddress returns the diversified shielded address for test wallet nk at diversifier d.
+func TestAddress(nk fr.Element, d [privacy.DiversifierBytes]byte) privacy.ShieldedAddress {
+	w := Wallet{NK: nk}
+	return w.Address(d)
+}
+
+// TestDPK returns the diversified owner commitment for test wallet nk at diversifier d.
+func TestDPK(nk fr.Element, d [privacy.DiversifierBytes]byte) fr.Element {
+	dpk, err := TestAddress(nk, d).DiversifiedOwnerPK()
+	if err != nil {
+		panic(err)
+	}
+	return dpk
+}
+
+// Wallet is an Orchard spending/viewing/signing key set (ask, nk, rivk, msg_sk).
 type Wallet struct {
-	ASK gfr.Element
-	NK  fr.Element
-	EK  [32]byte // X25519 secret
-	OVK [32]byte
+	ASK   gfr.Element
+	NK    fr.Element
+	RIVK  fr.Element
+	MsgSK gfr.Element
 }
 
 func (w Wallet) ask() gfr.Element {
@@ -70,6 +106,28 @@ func (w Wallet) ask() gfr.Element {
 	return DetASK(w.NK)
 }
 
+func (w Wallet) rivk() fr.Element {
+	if !w.RIVK.IsZero() {
+		return w.RIVK
+	}
+	return DetRIVK(w.NK)
+}
+
+func (w Wallet) msgSK() gfr.Element {
+	if !w.MsgSK.IsZero() {
+		return w.MsgSK
+	}
+	return DetMsgSK(w.NK)
+}
+
+func (w Wallet) MsgPK() privacy.Point {
+	p, err := privacy.MsgAuthKey(w.msgSK())
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
 func (w Wallet) AK() orchard.Point { return orchard.SpendAuthKey(w.ask()) }
 
 func (w Wallet) OwnerPK() fr.Element {
@@ -77,36 +135,71 @@ func (w Wallet) OwnerPK() fr.Element {
 	return privacy.OwnerPK(x, y, w.NK)
 }
 
-func (w Wallet) FVK() privacy.FullViewingKey {
-	x, y := orchard.XY(w.AK())
-	return privacy.FullViewingKey{AkX: x, AkY: y, NK: w.NK, EK: w.EK, OVK: w.OVK}
+func (w Wallet) IVK() fr.Element {
+	return privacy.DeriveIVK(w.OwnerPK(), w.rivk())
 }
 
-// Address is the wallet's shielded address.
-func (w Wallet) Address() privacy.ShieldedAddress {
-	pub, err := privacy.EKPub(w.EK)
+func (w Wallet) DK() [32]byte {
+	dk, err := privacy.DeriveDK(w.AK(), w.NK, w.rivk())
 	if err != nil {
 		panic(err)
 	}
-	return privacy.ShieldedAddress{OwnerPK: w.OwnerPK(), EKPub: pub}
+	return dk
 }
 
-func detKey(label string, i uint64) [32]byte {
+func (w Wallet) OVK() [32]byte {
+	ovk, err := privacy.DeriveOVK(w.AK(), w.NK, w.rivk())
+	if err != nil {
+		panic(err)
+	}
+	return ovk
+}
+
+func (w Wallet) FVK() privacy.FullViewingKey {
+	return privacy.FullViewingKey{AK: w.AK(), NK: w.NK, RIVK: w.rivk(), MsgPK: w.MsgPK()}
+}
+
+// Address returns the wallet's diversified shielded address for diversifier d.
+func (w Wallet) Address(d [privacy.DiversifierBytes]byte) privacy.ShieldedAddress {
+	addr, err := w.FVK().Address(d)
+	if err != nil {
+		panic(err)
+	}
+	return addr
+}
+
+// DefaultAddress returns the wallet's diversified address at index 0.
+func (w Wallet) DefaultAddress() privacy.ShieldedAddress {
+	return w.Address(privacy.IndexDiversifier(w.DK(), 0))
+}
+
+func detBytes32(label string, i uint64) [32]byte {
 	var k [32]byte
 	copy(k[:], privacy.FieldBytes(Det(label, i)))
 	return k
 }
 
-// Note is a note's opening.
+// Note is a diversified pool note's opening.
 type Note struct {
-	Owner Wallet
-	Denom string
-	Value uint64
-	Rho   fr.Element
-	Rcm   fr.Element
+	Owner       Wallet
+	Diversifier [privacy.DiversifierBytes]byte
+	Denom       string
+	Value       uint64
+	Rho         fr.Element
+	Rseed       [32]byte
 }
 
-func (n Note) PC() fr.Element { return privacy.PC(n.Owner.OwnerPK(), n.Rho, n.Rcm) }
+func (n Note) Rcm() fr.Element                  { return privacy.DeriveRcm(n.Rseed, n.Rho) }
+func (n Note) Esk() gfr.Element                 { return privacy.DeriveEsk(n.Rseed, n.Diversifier, n.Rho) }
+func (n Note) Address() privacy.ShieldedAddress { return n.Owner.Address(n.Diversifier) }
+func (n Note) DPK() fr.Element {
+	dpk, err := n.Address().DiversifiedOwnerPK()
+	if err != nil {
+		panic(err)
+	}
+	return dpk
+}
+func (n Note) PC() fr.Element { return privacy.PC(n.DPK(), n.Rho, n.Rcm()) }
 func (n Note) CM() fr.Element {
 	return privacy.CM(privacy.AssetID(n.Denom), n.Value, n.PC())
 }
@@ -138,17 +231,25 @@ type Scenario struct {
 }
 
 var (
-	Alice = Wallet{ASK: DetASK(Det("nk", 1)), NK: Det("nk", 1), EK: detKey("ek", 1), OVK: detKey("ovk", 1)}
-	Bob   = Wallet{ASK: DetASK(Det("nk", 2)), NK: Det("nk", 2), EK: detKey("ek", 2), OVK: detKey("ovk", 2)}
+	Alice = Wallet{ASK: DetASK(Det("nk", 1)), NK: Det("nk", 1), RIVK: DetRIVK(Det("nk", 1))}
+	Bob   = Wallet{ASK: DetASK(Det("nk", 2)), NK: Det("nk", 2), RIVK: DetRIVK(Det("nk", 2))}
 	// Nobody receives the dummy outputs.
-	Nobody = Wallet{ASK: DetASK(Det("nk", 3)), NK: Det("nk", 3), EK: detKey("ek", 3), OVK: detKey("ovk", 3)}
+	Nobody = Wallet{ASK: DetASK(Det("nk", 3)), NK: Det("nk", 3), RIVK: DetRIVK(Det("nk", 3))}
 
 	// Receiver is where the unshield pays (20 raw address bytes).
 	Receiver = []byte("shielded-fixture-rcv")
 )
 
 func note(owner Wallet, denom string, value uint64, label string, i uint64) Note {
-	return Note{Owner: owner, Denom: denom, Value: value, Rho: Det(label+"/rho", i), Rcm: Det(label+"/rcm", i)}
+	d := privacy.IndexDiversifier(owner.DK(), i)
+	return Note{
+		Owner:       owner,
+		Diversifier: d,
+		Denom:       denom,
+		Value:       value,
+		Rho:         Det(label+"/rho", i),
+		Rseed:       detBytes32(label+"/rseed", i),
+	}
 }
 
 // Scenario sends by name, in order.
@@ -156,7 +257,7 @@ const (
 	Send2        = 0 // a send padded to two actions
 	Multi3       = 1 // ANML send + ERTH fee, one mixed-asset action
 	Unshield2    = 2 // unshield of uerth paying its fee out of what it releases
-	Consolidate  = 3 // ten actions: eight small notes and two changes merged
+	Consolidate  = 3 // ten actions: eight small notes and two changes merged across distinct diversifiers
 	DoubleSpend  = 4 // send2's note again, under a fresh bundle: refused
 	SingleAction = 5 // one action, a real proof: refused by the padding rule
 )
@@ -164,7 +265,7 @@ const (
 // Default is the scenario:
 //
 //	positions 0..10  MsgShield (Alice): 1,000,000 uerth; 100,000 uerth;
-//	                 5,000,000 uanml; eight notes of 2,000 uerth
+//	                 5,000,000 uanml; eight notes of 2,000 uerth (distinct diversifiers!)
 //	send2       Alice -> Bob 700,000 uerth, change 270,000; fee 30,000.  11,12
 //	multi3      Alice -> Bob 1,000,000 uanml; the ERTH note pays the fee and
 //	            its spend action outputs the ANML change (mixed assets);
@@ -183,7 +284,7 @@ func Default() Scenario {
 		note(Alice, anml, 5_000_000, "shield", 2),
 	}}
 	for k := range uint64(8) {
-		s.Shields = append(s.Shields, note(Alice, erth, 2_000, "small", k))
+		s.Shields = append(s.Shields, note(Alice, erth, 2_000, "small", k+10))
 	}
 	sh := func(i int) *Note { return &s.Shields[i] }
 	dummy := func(label string, i uint64) Note { return note(Nobody, erth, 0, label, i) }
@@ -288,12 +389,18 @@ func (sd Send) Balances() []types.ValueBalance {
 	return out
 }
 
-// ct is out's real ciphertext ("earth note v1", zk/privacy.EncryptNote) to its
-// owner's address, with a deterministic ephemeral key.
+// ct is out's real ciphertext ("earth.note.v2", zk/privacy.EncryptNote) to its
+// owner's diversified address.
 func ct(out Note, label string, i int) []byte {
-	pt := privacy.NotePlaintext{AssetID: privacy.AssetID(out.Denom), Value: out.Value, Rho: out.Rho, Rcm: out.Rcm}
+	pt := privacy.NotePlaintext{
+		Diversifier: out.Diversifier,
+		AssetID:     privacy.AssetID(out.Denom),
+		Value:       out.Value,
+		Rho:         out.Rho,
+		Rseed:       out.Rseed,
+	}
 	copy(pt.Memo[:], fmt.Sprintf("%s:%d", label, i))
-	c, err := privacy.EncryptNote(pt, out.CM(), out.Owner.Address().EKPub, detKey("esk/"+label, uint64(i)))
+	c, err := privacy.EncryptNote(pt, out.CM(), out.Address())
 	if err != nil {
 		panic(err)
 	}
@@ -319,8 +426,8 @@ func (s Scenario) Bundle(i int) (*types.Bundle, error) {
 		cvBytes := orchard.PointBytes(cv)
 		rk := orchard.RandomizeAK(sd.Owner.AK(), sd.Alpha(j))
 		noteCt := ct(a.Out, sd.Name, j)
-		esk := detKey("esk/"+sd.Name, uint64(j))
-		outCt, err := privacy.EncryptOutCiphertext(sd.Owner.OVK, a.Out.Owner.Address().EKPub, esk, a.Out.CM(), cvBytes, noteCt[:32])
+		outAddr := a.Out.Address()
+		outCt, err := privacy.EncryptOutCiphertext(sd.Owner.OVK(), outAddr.PkD, outAddr.AuthD, a.Out.Esk(), a.Out.CM(), cvBytes, noteCt[:32])
 		if err != nil {
 			return nil, err
 		}
@@ -374,9 +481,11 @@ func (s Scenario) ActionWitness(i, j int, b *types.Bundle, sighash fr.Element) (
 	}
 	out := sd.Actions[j].Out
 	akx, aky := orchard.XY(sd.Owner.AK())
+	gdX, gdY := privacy.XY(privacy.DiversifyBase(sp.Diversifier))
 	return ActionToml(ActionInputs{
 		AkX: akx, AkY: aky, Alpha: sd.Alpha(j),
-		NK: sd.Owner.NK, SAsset: privacy.AssetID(sp.Denom), SValue: sp.Value, SRho: sp.Rho, SRcm: sp.Rcm,
+		NK: sd.Owner.NK, RIVK: sd.Owner.rivk(), SGdX: gdX, SGdY: gdY,
+		SAsset: privacy.AssetID(sp.Denom), SValue: sp.Value, SRho: sp.Rho, SRcm: sp.Rcm(),
 		SPos: pos, SPath: path[:], OAsset: privacy.AssetID(out.Denom), OValue: out.Value, OPC: out.PC(),
 		Rcv: sd.Rcv(j),
 	}, ob.PublicInputs(j, sighash)), ob.PublicInputs(j, sighash), nil
@@ -384,15 +493,17 @@ func (s Scenario) ActionWitness(i, j int, b *types.Bundle, sighash fr.Element) (
 
 // ActionInputs is an action circuit witness's private part.
 type ActionInputs struct {
-	AkX, AkY, Alpha fr.Element
-	NK, SAsset      fr.Element
-	SValue          uint64
-	SRho, SRcm      fr.Element
-	SPos            uint32
-	SPath           []fr.Element
-	OAsset          fr.Element
-	OValue          uint64
-	OPC, Rcv        fr.Element
+	AkX, AkY, Alpha  fr.Element
+	NK, RIVK         fr.Element
+	SGdX, SGdY       fr.Element
+	SAsset           fr.Element
+	SValue           uint64
+	SRho, SRcm       fr.Element
+	SPos             uint32
+	SPath            []fr.Element
+	OAsset           fr.Element
+	OValue           uint64
+	OPC, Rcv         fr.Element
 }
 
 // ActionToml is the action circuit's Prover.toml for in and the public
@@ -410,8 +521,10 @@ func ActionToml(in ActionInputs, pub [][]byte) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "ak_x = %s\nak_y = %s\nalpha = %s\n", qe(in.AkX), qe(in.AkY), qe(in.Alpha))
-	fmt.Fprintf(&b, "nk = %s\ns_asset = %s\ns_value = \"%d\"\ns_rho = %s\ns_rcm = %s\ns_pos = \"%d\"\ns_path = [%s]\n",
-		qe(in.NK), qe(in.SAsset), in.SValue, qe(in.SRho), qe(in.SRcm), in.SPos, strings.Join(path, ", "))
+	fmt.Fprintf(&b, "nk = %s\nrivk = %s\ns_gd_x = %s\ns_gd_y = %s\n",
+		qe(in.NK), qe(in.RIVK), qe(in.SGdX), qe(in.SGdY))
+	fmt.Fprintf(&b, "s_asset = %s\ns_value = \"%d\"\ns_rho = %s\ns_rcm = %s\ns_pos = \"%d\"\ns_path = [%s]\n",
+		qe(in.SAsset), in.SValue, qe(in.SRho), qe(in.SRcm), in.SPos, strings.Join(path, ", "))
 	fmt.Fprintf(&b, "o_asset = %s\no_value = \"%d\"\no_pc = %s\nrcv = %s\n", qe(in.OAsset), in.OValue, qe(in.OPC), qe(in.Rcv))
 	names := []string{"anchor", "nf", "cm_out", "cv_x", "cv_y", "rk_x", "rk_y", "sighash"}
 	for k, n := range names {

@@ -431,7 +431,7 @@ voting come to the same arithmetic.
 ```
 # an operator votes 100% of its self-bond weight to volume-weighted LP rewards
 earthd tx allocation set-allocations groundworks --percentages '{"option_id":1,"percent":100}' \
-  --from validator --keyring-backend test --chain-id earth-3 --gas auto --gas-adjustment 1.5 -y
+  --from validator --keyring-backend test --chain-id earth-4 --gas auto --gas-adjustment 1.5 -y
 earthd q allocation option groundworks 1
 ```
 

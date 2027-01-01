@@ -42,18 +42,21 @@ func ValidateHandle(h string) error {
 	return nil
 }
 
-// Address is the record's shielded address.
+// Address is the record's diversified shielded address.
 func (h Handle) Address() (privacy.ShieldedAddress, error) {
 	var a privacy.ShieldedAddress
-	pk, err := privacy.FieldFromBytes(h.OwnerPk)
-	if err != nil {
-		return a, fmt.Errorf("handle %q: owner_pk: %w", h.Handle, err)
+	if len(h.Diversifier) != privacy.DiversifierBytes {
+		return a, fmt.Errorf("handle %q: diversifier must be %d bytes", h.Handle, privacy.DiversifierBytes)
 	}
-	if len(h.EkPub) != 32 {
-		return a, fmt.Errorf("handle %q: ek_pub must be 32 bytes", h.Handle)
+	if _, err := privacy.DecompressPoint(h.PkD); err != nil {
+		return a, fmt.Errorf("handle %q: pk_d: %w", h.Handle, err)
 	}
-	a.OwnerPK = pk
-	copy(a.EKPub[:], h.EkPub)
+	if _, err := privacy.DecompressPoint(h.AuthD); err != nil {
+		return a, fmt.Errorf("handle %q: auth_d: %w", h.Handle, err)
+	}
+	copy(a.Diversifier[:], h.Diversifier)
+	copy(a.PkD[:], h.PkD)
+	copy(a.AuthD[:], h.AuthD)
 	return a, nil
 }
 

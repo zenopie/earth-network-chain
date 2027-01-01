@@ -25,4 +25,5 @@ var (
 	ErrInsufficientVaultBalance = errors.Register(ModuleName, 1117, "insufficient contract vault balance")
 	ErrInvalidVaultAction       = errors.Register(ModuleName, 1118, "invalid shielded contract vault action")
 	ErrInvalidSpendAuthSig      = errors.Register(ModuleName, 1119, "spend authorization signature does not verify")
+	ErrInvalidIBCAction         = errors.Register(ModuleName, 1120, "invalid shielded IBC action")
 )

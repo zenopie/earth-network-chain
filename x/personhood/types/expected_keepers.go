@@ -10,6 +10,7 @@ import (
 	allocationtypes "github.com/earth-network/earth/x/allocation/types"
 	"github.com/earth-network/earth/x/pki/certs"
 	shieldedtypes "github.com/earth-network/earth/x/shielded/types"
+	"github.com/earth-network/earth/zk/privacy"
 )
 
 // AllocationKeeper is the slice of x/allocation this module needs: the
@@ -49,9 +50,9 @@ type AllocationKeeper interface {
 // verifying membership proofs against the pool's verifying keys.
 type ShieldedKeeper interface {
 	MintNote(ctx context.Context, fromModule string, coin sdk.Coin, pc, ciphertext []byte) (uint64, []byte, error)
-	// MintOpenNote mints a note to a public owner_pk with a chain-chosen
-	// opening, emitted on the mint event (the referral note).
-	MintOpenNote(ctx context.Context, fromModule string, coin sdk.Coin, ownerPK, rho, rcm fr.Element) (uint64, []byte, error)
+	// MintOpenNote mints a note to a public diversified address with a
+	// chain-chosen opening, emitted on the mint event (the referral note).
+	MintOpenNote(ctx context.Context, fromModule string, coin sdk.Coin, addr privacy.ShieldedAddress, rho, rcm fr.Element) (uint64, []byte, error)
 	RegisterPrivateAction(msgTypeURL string, h shieldedtypes.PrivateActionHandler)
 	VerifyCircuit(ctx context.Context, circuit string, proof []byte, publicInputs [][]byte) error
 	PrivateGasPrices(ctx context.Context) (proof, note uint64, err error)

@@ -91,11 +91,17 @@ func (k Keeper) CheckMint(ctx context.Context, pc, ciphertext []byte) error {
 // module either (audit 6 A-L2): Shield and unshield already refuse it, and a
 // module mint is the same edge.
 func (k Keeper) MintNote(ctx context.Context, fromModule string, coin sdk.Coin, pc, ciphertext []byte) (uint64, []byte, error) {
+	return k.mintNote(ctx, fromModule, coin, pc, ciphertext, true)
+}
+
+func (k Keeper) mintNote(ctx context.Context, fromModule string, coin sdk.Coin, pc, ciphertext []byte, checkSendEnabled bool) (uint64, []byte, error) {
 	if err := notThePool(fromModule); err != nil {
 		return 0, nil, err
 	}
-	if err := k.bankKeeper.IsSendEnabledCoins(ctx, coin); err != nil {
-		return 0, nil, err
+	if checkSendEnabled {
+		if err := k.bankKeeper.IsSendEnabledCoins(ctx, coin); err != nil {
+			return 0, nil, err
+		}
 	}
 	cm, err := k.noteFor(ctx, coin, pc, ciphertext)
 	if err != nil {
@@ -127,6 +133,19 @@ func (k Keeper) MintNote(ctx context.Context, fromModule string, coin sdk.Coin, 
 // an error returned. For payouts the msg's sender could not size (an LP
 // withdrawal priced at maturity). Returns the positions.
 func (k Keeper) MintNoteSplit(ctx context.Context, fromModule string, coin sdk.Coin, pc, ciphertext []byte) ([]uint64, error) {
+	return k.mintNoteSplit(ctx, fromModule, coin, pc, ciphertext, true)
+}
+
+// MintNoteSplitRefund refunds coins returned to the shielded_ibc module account
+// after an outbound MsgSendIBC packet times out or receives an error ack.
+// Unlike ordinary MintNoteSplit, it bypasses bank IsSendEnabledCoins so an
+// in-flight IBC refund is never stranded in escrow if governance disables sends
+// for coin.Denom while the packet is in flight (mirroring ICS-20's own refund).
+func (k Keeper) MintNoteSplitRefund(ctx context.Context, coin sdk.Coin, pc, ciphertext []byte) ([]uint64, error) {
+	return k.mintNoteSplit(ctx, types.ShieldedIBCModuleName, coin, pc, ciphertext, false)
+}
+
+func (k Keeper) mintNoteSplit(ctx context.Context, fromModule string, coin sdk.Coin, pc, ciphertext []byte, checkSendEnabled bool) ([]uint64, error) {
 	values, err := types.SplitNoteValues(coin.Amount)
 	if err != nil {
 		return nil, errorsmod.Wrapf(types.ErrInvalidNote, "%s: %v", coin.Denom, err)
@@ -136,7 +155,7 @@ func (k Keeper) MintNoteSplit(ctx context.Context, fromModule string, coin sdk.C
 	}
 	positions := make([]uint64, 0, len(values))
 	for _, v := range values {
-		pos, _, err := k.MintNote(ctx, fromModule, sdk.NewCoin(coin.Denom, math.NewIntFromUint64(v)), pc, ciphertext)
+		pos, _, err := k.mintNote(ctx, fromModule, sdk.NewCoin(coin.Denom, math.NewIntFromUint64(v)), pc, ciphertext, checkSendEnabled)
 		if err != nil {
 			return nil, err
 		}
@@ -146,17 +165,17 @@ func (k Keeper) MintNoteSplit(ctx context.Context, fromModule string, coin sdk.C
 }
 
 // MintOpenNote mints coin from fromModule as a note whose opening the chain
-// chose: pc = PC(owner_pk, rho, rcm) for a public recipient owner_pk, no
+// chose: pc = PC(dpk, rho, rcm) for a public diversified address (d, pk_d), no
 // ciphertext. For a note whose recipient and amount are already public, so
 // that the chain, not whoever asked for it, decides who receives it: the
 // referral note a registration mints to its referrer handle's address.
 //
-// The opening is emitted on the mint event (owner_pk, rho, rcm, hex): the
-// owner's wallet finds the note by its owner_pk, recomputes pc and cm, and
-// checks cm against the tree. Spending needs nk, and its nullifier
-// H(TAG_NF, nk, rho, position) is unlinkable without it, so publishing the
-// opening reveals nothing a spend would.
-func (k Keeper) MintOpenNote(ctx context.Context, fromModule string, coin sdk.Coin, ownerPK, rho, rcm fr.Element) (uint64, []byte, error) {
+// The opening is emitted on the mint event (diversifier, pk_d, rho, rcm, hex):
+// the owner's wallet finds the note in O(1) by checking [ivk]*g_d == pk_d,
+// recomputes dpk, pc and cm, and checks cm against the tree. Spending needs
+// nk, and its nullifier H(TAG_NF, nk, rho, position) is unlinkable without it,
+// so publishing the opening reveals nothing a spend would.
+func (k Keeper) MintOpenNote(ctx context.Context, fromModule string, coin sdk.Coin, addr privacy.ShieldedAddress, rho, rcm fr.Element) (uint64, []byte, error) {
 	if err := notThePool(fromModule); err != nil {
 		return 0, nil, err
 	}
@@ -166,6 +185,10 @@ func (k Keeper) MintOpenNote(ctx context.Context, fromModule string, coin sdk.Co
 	if !coin.IsValid() || !types.FitsNote(coin.Amount) {
 		return 0, nil, errorsmod.Wrapf(types.ErrInvalidNote, "note value %s must be 1..2^63-1", coin)
 	}
+	dpk, err := addr.DiversifiedOwnerPK()
+	if err != nil {
+		return 0, nil, errorsmod.Wrapf(types.ErrInvalidNote, "%v", err)
+	}
 	id, err := k.AssetID(ctx, coin.Denom)
 	if err != nil {
 		return 0, nil, err
@@ -174,7 +197,7 @@ func (k Keeper) MintOpenNote(ctx context.Context, fromModule string, coin sdk.Co
 	if err != nil {
 		return 0, nil, err
 	}
-	cm := privacy.FieldBytes(privacy.CM(asset, coin.Amount.Uint64(), privacy.PC(ownerPK, rho, rcm)))
+	cm := privacy.FieldBytes(privacy.CM(asset, coin.Amount.Uint64(), privacy.PC(dpk, rho, rcm)))
 	if err := k.checkCapacity(ctx, 1); err != nil {
 		return 0, nil, err
 	}
@@ -190,7 +213,8 @@ func (k Keeper) MintOpenNote(ctx context.Context, fromModule string, coin sdk.Co
 		sdk.NewAttribute(types.AttributeKeyAmount, coin.String()),
 		sdk.NewAttribute(types.AttributeKeyPosition, strconv.FormatUint(pos, 10)),
 		sdk.NewAttribute(types.AttributeKeyCiphertext, ""),
-		sdk.NewAttribute(types.AttributeKeyOwnerPK, hex.EncodeToString(privacy.FieldBytes(ownerPK))),
+		sdk.NewAttribute(types.AttributeKeyDiversifier, hex.EncodeToString(addr.Diversifier[:])),
+		sdk.NewAttribute(types.AttributeKeyPkD, hex.EncodeToString(addr.PkD[:])),
 		sdk.NewAttribute(types.AttributeKeyRho, hex.EncodeToString(privacy.FieldBytes(rho))),
 		sdk.NewAttribute(types.AttributeKeyRcm, hex.EncodeToString(privacy.FieldBytes(rcm))),
 	))
@@ -230,6 +254,28 @@ func (k Keeper) Shield(ctx context.Context, sender sdk.AccAddress, coin sdk.Coin
 		sdk.NewAttribute(types.AttributeKeyCiphertext, base64.StdEncoding.EncodeToString(ciphertext)),
 	))
 	return pos, cm, nil
+}
+
+// ShieldSplit is Shield for an amount that may exceed types.MaxNoteValue
+// (2^63-1), splitting coin across types.SplitNoteValues(coin.Amount) notes
+// (e.g. inbound IBC transfers of 18-decimal assets).
+func (k Keeper) ShieldSplit(ctx context.Context, sender sdk.AccAddress, coin sdk.Coin, pc, ciphertext []byte) ([]uint64, error) {
+	values, err := types.SplitNoteValues(coin.Amount)
+	if err != nil {
+		return nil, errorsmod.Wrapf(types.ErrInvalidNote, "%s: %v", coin.Denom, err)
+	}
+	if err := k.checkCapacity(ctx, uint64(len(values))); err != nil {
+		return nil, err
+	}
+	positions := make([]uint64, 0, len(values))
+	for _, v := range values {
+		pos, _, err := k.Shield(ctx, sender, sdk.NewCoin(coin.Denom, math.NewIntFromUint64(v)), pc, ciphertext)
+		if err != nil {
+			return nil, err
+		}
+		positions = append(positions, pos)
+	}
+	return positions, nil
 }
 
 func (k Keeper) depositNote(ctx context.Context, coin sdk.Coin, cm, ciphertext []byte) (uint64, error) {
@@ -343,6 +389,9 @@ func (k Keeper) ReleaseToModule(ctx context.Context, msg types.PrivateMsg, denom
 	relCtx := types.WithModuleRelease(ctx, targetModule)
 	if targetModule == types.WasmVaultModuleName {
 		relCtx = vaultDepositCtx(relCtx)
+	}
+	if targetModule == types.ShieldedIBCModuleName {
+		relCtx = shieldedIBCDepositCtx(relCtx)
 	}
 	if err := k.bankKeeper.SendCoinsFromModuleToModule(relCtx, types.ModuleName, targetModule, sdk.NewCoins(coin)); err != nil {
 		return sdk.Coin{}, err

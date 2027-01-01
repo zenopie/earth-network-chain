@@ -33,7 +33,7 @@ type Action struct {
 	Rk            Point  // re-randomized spend authorization key (never infinity)
 	SpendAuthSig  []byte // 96-byte Grumpkin Schnorr sig over sighash under Rk
 	Ciphertext    []byte // the output note, encrypted; bound by the sighash
-	OutCiphertext []byte // 80-byte outgoing viewing ciphertext; bound by the sighash
+	OutCiphertext []byte // 112-byte outgoing viewing ciphertext; bound by the sighash
 	Proof         []byte
 }
 

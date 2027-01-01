@@ -408,8 +408,9 @@ func (m *StakeProof) GetSpendAuthSig() []byte {
 // derth/<validator>, v_in = derth, v_out = 0) spends the owner's existing
 // derth/<validator> note (or a padding input) and creates the merged note.
 // The wallet names derth; the chain refuses it unless amount buys it at the
-// live rate: derth <= floor(amount x S / B) (= amount while S is 0), and
-// derth >= min_delegation. Whatever amount buys beyond derth stays in the
+// live rate: derth <= floor(amount x S / (B x factor)) (= floor(amount / factor)
+// while S is 0, where factor = book_scale / scale_m), and amount >= min_delegation.
+// Whatever amount buys beyond derth stays in the
 // validator's book (every holder's rate, the delegator's included). The
 // rewards the delegation change pays out join the book's queue.
 //
@@ -725,10 +726,10 @@ type MsgUndelegate struct {
 	Amount    uint64       `protobuf:"varint,3,opt,name=amount,proto3" json:"amount,omitempty"`
 	Stake     StakeProof   `protobuf:"bytes,5,opt,name=stake,proto3" json:"stake"`
 	// pc is the payout notes' owner commitment (32 bytes, a field element):
-	// PC(owner_pk, rho, rcm) of the wallet's own pool address, or anyone's.
+	// PC(dpk, rho, rcm) of the wallet's own pool address, or anyone's.
 	Pc []byte `protobuf:"bytes,6,opt,name=pc,proto3" json:"pc,omitempty"`
 	// ciphertext is the payout notes' amount-blind v2 ciphertext (zk/privacy
-	// EncryptBlindNote, exactly 177 bytes), emitted with every payout note.
+	// EncryptBlindNote, exactly 636 bytes), emitted with every payout note.
 	Ciphertext []byte `protobuf:"bytes,7,opt,name=ciphertext,proto3" json:"ciphertext,omitempty"`
 	// groundworks_split: as MsgDelegate's (the change votes).
 	GroundworksSplit []types1.AllocationWeight `protobuf:"bytes,8,rep,name=groundworks_split,json=groundworksSplit,proto3" json:"groundworks_split"`
@@ -1100,8 +1101,8 @@ var xxx_messageInfo_MsgStakeVoteResponse proto.InternalMessageInfo
 // only when no slash can reach src: src unbonded, or nothing bonded; the
 // bonded part unbonded at src and bonded at dst at once, with a redelegation
 // entry the module records itself) and refuses dst_derth unless what arrived
-// buys it at dst's live rate: dst_derth <= floor(arrived x S_dst / B_dst) (=
-// arrived while S_dst is 0), and dst_derth >= min_delegation. What arrived
+// buys it at dst's live rate: dst_derth <= floor(arrived x S_dst / (B_dst x factor_dst))
+// (= floor(arrived / factor_dst) while S_dst is 0), and u >= min_delegation. What arrived
 // beyond dst_derth stays in dst's book. bundle pays the fee only.
 //
 // It runs in the private ante, atomically with the spend: a redelegation
@@ -1331,11 +1332,12 @@ func (m *MsgRedelegateResponse) GetCompletionTime() int64 {
 // MsgCheckIn moves amount of the owner's derth at validator from vintage
 // from_vintage (live, older than the current month) into the current
 // vintage, so it earns and votes for another 12 to 13 months. Nothing moves
-// in x/staking and the rate does not change: the chain moves amount from
-// S_{v,from} to S_{v,now}. The proof's lane A (asset of from_vintage, v_in
-// 0, v_out = amount) spends the old notes, any change (and a kept label's
-// exposure) staying in from_vintage; its credit lane (asset of the current
-// vintage, cr_v_in = amount, cr_move_time = 0: unlabelled) spends the
+// in x/staking and the canonical rate does not change: the chain deducts amount
+// from S_{v,from} and adds creditAmt = amount x (scale_to / scale_from) to
+// S_{v,now}. The proof's lane A (asset of from_vintage, v_in 0, v_out = amount)
+// spends the old notes, any change (and a kept label's exposure) staying in
+// from_vintage; its credit lane (asset of the current vintage, cr_v_in =
+// creditAmt, cr_move_time = 0: unlabelled) spends the
 // owner's unlabelled current-vintage note (or pads) and creates the merged
 // note. Every input's Groundworks vote is cancelled; the outputs may vote
 // with groundworks_split. bundle pays the fee only.
@@ -1348,8 +1350,9 @@ type MsgCheckIn struct {
 	// from_vintage is the vintage (YYYYMM) the notes are spent from: never
 	// 0 (the base vintage is named by its month).
 	FromVintage uint32 `protobuf:"varint,3,opt,name=from_vintage,json=fromVintage,proto3" json:"from_vintage,omitempty"`
-	// amount is the derth checked in (v_out of from_vintage, cr_v_in of the
-	// current vintage): public, once per position per year.
+	// amount is the raw derth checked in (v_out of from_vintage; lane B credits
+	// amount x (scale_to / scale_from) in the target vintage): public, once per
+	// position per year.
 	Amount uint64     `protobuf:"varint,4,opt,name=amount,proto3" json:"amount,omitempty"`
 	Stake  StakeProof `protobuf:"bytes,5,opt,name=stake,proto3" json:"stake"`
 	// groundworks_split: as MsgDelegate's, for both outputs that vote.

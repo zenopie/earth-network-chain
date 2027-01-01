@@ -1,9 +1,10 @@
 # Earth privacy design (Orchard-style bundles, stake notes, slash debt)
 
-The current specification of Earth's privacy layer (`earth-3`): the shielded
-pool and its bundles, spend-authorization keys and viewing keys, the stake
-note tree, the circuits, shielded contract vaults, and how every module uses
-them. Release notes are in [CHANGELOG.md](CHANGELOG.md).
+The current specification of Earth's privacy layer (`earth-4`): the shielded
+pool and its bundles, diversified shielded addresses, spend-authorization keys
+and viewing keys, the stake note tree, the circuits, shielded contract vaults,
+shielded IBC, and how every module uses them. Release notes are in
+[CHANGELOG.md](CHANGELOG.md).
 
 Principle throughout: **people are private; power and public money are
 public.** Balances, owners and links between a person's txs are hidden;
@@ -11,7 +12,7 @@ module books, validator stake, pool reserves, allocation weights and every
 amount the chain itself computes are public.
 
 Genesis: `networks/genesis.json` sha256
-`9b29521740c234387054b5cea802cd4cb91bb4d6cb4767e5ad6f7f23e1919781`, carrying
+`df45eef7d99063a6b855b936a605a18773a79f50f05d7c3851a812775dc81d28`, carrying
 the action, claim, membership, move, stake, and vote verifying keys
 (`networks/genesis/shielded-verifying-keys/*.vk.b64`) and the passport keys
 (`networks/genesis/verifying-keys/`, 33 register circuits). `make genesis-check` and
@@ -92,8 +93,14 @@ Tags are ASCII strings read as big-endian integers (`"earth.id"` ->
 | TAG_SPEND_G | `earth.spend.g` (`0x65617274682e7370656e642e67`) | spend-authorization base G_SPEND |
 | TAG_SASIG | `earth.sasig` (`0x65617274682e7361736967`) | spend-authorization signature challenge |
 | TAG_BUNDLE | `earth.bundle` | bundle digest |
+| TAG_IVK | `earth.ivk` | incoming viewing scalar ivk = H(TAG_IVK, owner_pk, rivk) |
+| TAG_DIV | `earth.div` | diversified address generator g_d = hash_to_point(TAG_DIV, Fr(d)) |
+| TAG_DPK | `earth.dpk` | diversified owner key dpk = H(TAG_DPK, g_d.x, g_d.y, pk_d.x, pk_d.y) |
+| TAG_STAKE_G | `earth.stake.g` | stake-note encryption base G_STAKE = hash_to_point(TAG_STAKE_G, 0) |
+| TAG_MSG_G | `earth.msg.g` (`0x65617274682e6d73672e67`) | off-chain message-signing base G_MSG = hash_to_point(TAG_MSG_G, 0) |
+| TAG_MSIG | `earth.msig` | off-chain earth.sign.v2 Schnorr challenge |
 
-Go: `zk/privacy/privacy.go`, `zk/orchard/curve.go` (the last six).
+Go: `zk/privacy/privacy.go`, `zk/orchard/curve.go` (`TAG_GEN`..`TAG_BUNDLE`).
 
 ### 1.3 Curve
 
@@ -116,6 +123,9 @@ Noir's default generator is never used.
     G_SPEND = hash_to_point(TAG_SPEND_G, 0)          ctr 0:
               x = 0x2b484d8b090a9daa84cd3ef668487e4da10a2c9554796636bf5a80e59436d031
               y = 0x0b11f4a0cb6acc0a44e19fc9bf178291011a67ac375bf1f6aae67a35d5fa90d0
+    G_MSG   = hash_to_point(TAG_MSG_G, 0)            ctr 0:
+              x = 0x15fe110c5e0df4da9208e343abc3ba6bef88196e1d28b3986dd59807406659d9
+              y = 0x02d76fb1fd37694afb351d702bd289e5dea2dc6907203f7f9f5b1b0b563d96a6
     G_uerth: ctr 0, x = 0x16cbb7…eae68;  G_uanml: ctr 3, x = 0x18a0d7…587a5
 
 The chain and wallets use the least ctr (`orchard.ValueBase`, memoized; no
@@ -131,14 +141,22 @@ constrains `x = H(TAG_GEN, asset, ctr)`, `y² = x³ − 17` and `y ≤ (p−1)/2
 
     ak       = ask · G_SPEND                          (ask ∈ [1, n−1], spend-authorization secret)
     owner_pk = H(TAG_OWNER, ak.x, ak.y, nk)
-    pc       = H(TAG_PC, owner_pk, rho, rcm)
+    ivk      = H(TAG_IVK, owner_pk, rivk)             (incoming viewing scalar, mod n_grumpkin)
+    g_d      = HashToPoint(TAG_DIV, Fr(d))            (11-byte diversifier d)
+    pk_d     = ivk · g_d                              (diversified transmission key)
+    dpk      = H(TAG_DPK, g_d.x, g_d.y, pk_d.x, pk_d.y)
+    pc       = H(TAG_PC, dpk, rho, rcm)
     cm       = H(TAG_CM, AssetID(denom), value, pc)
     nf       = H(TAG_NF, nk, rho, position)
 
-Separating `ask` (spend authority, never placed in a viewing key) from
-`(ak, nk, ek, ovk)` (full viewing key) lets a watch-only wallet or auditor
-detect every incoming note, outgoing output, and spent nullifier without
-being able to spend notes or forge spend-authorization signatures.
+Separating `ask` (spend authority) and `msg_sk` (off-chain `earth.sign.v2`
+message-signing authority) — neither of which ever appears in a viewing key —
+from `(ak, nk, rivk, msg_pk)` (129-byte full viewing key `erthfvk1…`, from
+which `ivk`, `dk`, and `ovk` are derived) lets a strictly read-only watch-only
+wallet or auditor derive unlimited unlinkable full `(d, pk_d, auth_d)`
+`erthz1…` receiving addresses and detect every incoming note, outgoing output,
+and spent nullifier without being able to spend notes or forge spend-authorization
+or `earth.sign.v2` message signatures.
 
 Every note value is at most `MaxNoteValue = 2^63 − 1`: every wallet (Android
 Long, iOS Int64, web) holds values only up to it, so the circuits range-check
@@ -150,12 +168,16 @@ the position, so two notes with the same rho still have distinct nullifiers.
 
 One spend and one output, either may be a dummy.
 
-    private  ak_x, ak_y, alpha, nk, s_asset, s_value (u64), s_rho, s_rcm,
-             s_pos (u32), s_path[32], o_asset, o_value (u64), o_pc, rcv
+    private  ak_x, ak_y, alpha, nk, rivk, s_gd_x, s_gd_y,
+             s_asset, s_value (u64), s_rho, s_rcm, s_pos (u32), s_path[32],
+             o_asset, o_value (u64), o_pc, rcv
     public   anchor, nf, cm_out, cv_x, cv_y, rk_x, rk_y, sighash    (8, in this order)
 
     rk       = randomize_ak(ak, alpha) = ak + alpha · G_SPEND   (checks ak on curve, ≠ O)
-    owner_pk = H(TAG_OWNER, ak_x, ak_y, nk);  pc = H(TAG_PC, owner_pk, s_rho, s_rcm)
+    owner_pk = H(TAG_OWNER, ak_x, ak_y, nk);  ivk = H(TAG_IVK, owner_pk, rivk)
+    s_gd     on curve, ≠ O;  pk_d = ivk · s_gd
+    dpk      = H(TAG_DPK, s_gd.x, s_gd.y, pk_d.x, pk_d.y)
+    pc       = H(TAG_PC, dpk, s_rho, s_rcm)
     s_value, o_value < 2^63
     cm_in    = H(TAG_CM, s_asset, s_value, pc)
     s_value ≠ 0  ⇒  merkle_root(cm_in, s_pos, s_path) == anchor
@@ -172,7 +194,7 @@ Dummies: a dummy spend has `s_value = 0` (path not checked, so `s_asset` and
 `s_pos` are free; the wallet uses a fresh random rho and a throwaway `ask`/`nk`,
 so `nf` is unique and `rk` + `spend_auth_sig` verify like a real spend; the
 chain records `nf` like any nullifier). A dummy output has `o_value = 0`, a
-random `o_pc`, a ciphertext to a throwaway key, and 80 random bytes of
+random `o_pc`, a ciphertext to a throwaway key, and 112 random bytes of
 `out_ciphertext`. Neither needs a flag: a value-0 term adds nothing to cv.
 
 Known lint: nargo's "Brillig call isn't properly covered" fires on the two
@@ -181,9 +203,9 @@ the Poseidon2 defining x; y the curve equation and the sign check).
 
 ### 2.3 Bundle
 
-    Action  { anchor, nullifier, commitment, cv (x‖y, 64 B), ciphertext (217 B),
+    Action  { anchor, nullifier, commitment, cv (x‖y, 64 B), ciphertext (676 B),
               proof (14,656 B), rk (x‖y, 64 B), spend_auth_sig (96 B),
-              out_ciphertext (80 B) }
+              out_ciphertext (112 B) }
     Balance { denom, amount: u64 > 0 }                         value LEAVING the pool
     Bundle  { actions[2..32], balances[], binding_sig (96 B) }
 
@@ -195,10 +217,10 @@ Stateless rules (`types.Bundle.ValidateBasic`, `orchard.Bundle.ValidateBasic`):
   non-infinity Grumpkin point; nullifiers distinct.
 - **One anchor per bundle**: every action proves against the same anchor
   (dummies included), so dummies cannot be told from real spends by anchor.
-- Every action ciphertext is exactly `NoteCiphertextBytes` = 217 (a v1 note
-  ciphertext; dummies too).
-- Every `out_ciphertext` is exactly `OutCiphertextBytes` = 80 (outgoing
-  viewing ciphertext `earth.out.v1`; random 80 bytes for dummies).
+- Every action ciphertext is exactly `NoteCiphertextBytes` = 676 (a v2 note
+  ciphertext with 512-byte encrypted memo; dummies too).
+- Every `out_ciphertext` is exactly `OutCiphertextBytes` = 112 (outgoing
+  viewing ciphertext `earth.out.v2`; random 112 bytes for dummies).
 - Every `spend_auth_sig` is exactly `SpendAuthSigSize` = 96 bytes.
 - Every proof exactly `ProofBytes` = 14,656.
 - Balances positive, one per denom, valid denoms, at most `2 × actions` (a
@@ -218,8 +240,8 @@ carry a balance.
 ### 2.4 Digest and sighash
 
     digest(bundle) = H(TAG_BUNDLE, N,
-                       anchor_0, nf_0, cm_0, cvx_0, cvy_0, Bytes(ct_0),
-                       rkx_0, rky_0, Bytes(out_ct_0), …,
+                       anchor_0, nf_0, cm_0, cvx_0, cvy_0, rkx_0, rky_0,
+                       Bytes(ct_0), Bytes(out_ct_0), …,
                        M, AssetID(denom_0), amount_0, …)
 
     Signal(type, chain, fields…) = H(TAG_SIGNAL, Bytes(type), Bytes(chain), fields…)
@@ -577,7 +599,7 @@ canonical encoding of what they decode to (one msg, one tx hash).
 1. Record the tx fields; refuse a bundle over `max_actions_per_bundle`;
    charge `PrivateMsgGas` (`bundle_gas` per bundle + `proof_verification_gas
    + 2 × note_gas` per action) plus the action's fixed gas, before anything
-   else. Refuse a `gas_limit` above `PrivateGasCeilingFactor` (5) × the gas
+   else. Refuse a `gas_limit` above `PrivateGasCeilingFactor` (3) × the gas
    used ("exceeds what this private tx uses"); wallets declare simulated gas
    + 10%.
 2. In FinalizeBlock, admit the actions under `max_private_actions_per_block`
@@ -585,24 +607,25 @@ canonical encoding of what they decode to (one msg, one tx hash).
 3. Fee floor: fee ≥ `min_fee` always, and ≥ the node's min gas price × gas in
    CheckTx.
 4. State checks, cheapest first: anchors, nullifiers, assets registered, room
-   in the tree (outputs + 1), the release map (5.3), then the action's own
+   in the tree (outputs + 3), the release map (5.3), then the action's own
    (`CheckPrivateAction`).
 5. Verify: the action's own proofs and spend-authorization signatures, then
    every bundle's binding signature, then every action's spend-authorization
-   signature (`CheckSpendAuths`), then every action proof. In a block (and
-   simulate) proofs run in parallel and the
+   signature (`CheckSpendAuths`), then every action proof. In a block
+   proofs run in parallel and the
    first failure in bundle/action order is reported (`orchard.VerifyProofs`,
    deterministic). In CheckTx they run one at a time and stop at the first
    failure (`VerifyProofsSequential`), and proofs seen to verify are cached
-   (`CheckTxProofCacheSize` 8,192). Skipped on recheck; charged but not
-   required in simulate.
+   (`CheckTxProofCacheSize` 8,192). Re-checked via `VerifiedCache` on recheck
+   (O(1) cache hit when unchanged, immediate eviction on VK or credit-vintage
+   change); charged but not required in simulate.
 6. Spend the nullifiers, append the outputs, pay the fee to fee_collector
    (x/earth burns half, rounded up: 5.3), pay an unshield's receiver, authorize the
    msg and its action (keyed by SHA-256 of the msg's proto bytes:
    `AuthorizedAction/Result/Positions`).
 7. Run the action here if its handler must be atomic with the spend
    (`PrivateActionExecutor.ExecutesInAnte`: dex swaps, deposits and LP
-   withdrawals, MsgRedelegate, MsgExecuteContractPrivate). A refusal there
+   withdrawals, MsgDelegate, MsgRedelegate, MsgExecuteContractPrivate, MsgSendIBC). A refusal there
    fails the tx in the ante: nothing spent, no fee (except
    `MsgExecuteContractPrivate` in FinalizeBlock, which retains the fee and
    atomically refunds deposited coins on contract revert: 5.8).
@@ -631,9 +654,11 @@ Priority: fee / gas, capped at MaxInt64.
 balance: fee = the uerth balance less the uerth the msg itself moves
 (`types.FeeAfter`). The fee must be positive. What a msg moves is explicit
 where it is uerth: `MsgDelegate.amount`, `MsgNoteSwap.amount_in` when
-`denom_in` is uerth, `MsgAddLiquidityShielded.erth_amount`; every other msg
-pays its whole uerth balance. **MsgSend** names its fee: its uerth beyond the
-fee, and every other denom, is unshielded to its receiver.
+`denom_in` is uerth, `MsgAddLiquidityShielded.erth_amount`; every other
+fee-only msg pays its whole uerth balance. **MsgSend**,
+**MsgExecuteContractPrivate**, and **MsgSendIBC** each name `fee` explicitly:
+their uerth beyond `fee` (and every other denom) is released to their
+destination (`receiver`, `wasm_vault`, or `shielded_ibc`).
 
 **Release map** (`types.Remainders`, `checkReleaseMap`, refused before
 anything is spent): every balance beyond the fee must have exactly one
@@ -646,7 +671,9 @@ destination.
   the handler declares (`ReleasedDenoms`), each send-enabled; the handler
   takes the whole remainder once with `ReleaseToModule(ctx, msg, denom,
   module)`. Delegation: uerth. Swap: its denom_in. LP deposit: both legs. LP
-  withdrawal: its pool's `dexlp/<pool>` shares. Everything else: nothing.
+  withdrawal: its pool's `dexlp/<pool>` shares. `MsgExecuteContractPrivate`:
+  every deposited denom to `wasm_vault`. `MsgSendIBC`: its single released
+  denom to `shielded_ibc`. Everything else: nothing.
 - Any other msg releases nothing beyond its fee.
 
 **Pool self-dealing.** `MintNote` and `ReleaseToModule` refuse the pool's own
@@ -683,7 +710,7 @@ source `gas_fees`. (The dex swap fee is a separate 50/50 split, `splitFee`.)
 | `bundle_gas` | 100,000 | 1..1,000,000 |
 | `root_window_seconds` | 14 days | 1 s..1 year |
 | `max_actions_per_bundle` | 16 | 2..32 |
-| `max_private_actions_per_block` | 32 | ≥ 2 × max_actions_per_bundle, ≤ 256 |
+| `max_private_actions_per_block` | 32 | ≥ max_actions_per_bundle, ≤ 256 |
 | `verifying_keys` | action (and any known circuit) | non-empty |
 
 ### 5.5 MsgSend and MsgShield
@@ -691,8 +718,10 @@ source `gas_fees`. (The dex swap fee is a separate 50/50 split, `splitFee`.)
     MsgSend { bundle, receiver, fee }
     sighash fields: Bytes(receiver raw address bytes), fee
 
-`receiver` and every staking valoper must be the lowercase canonical
-bech32; no private msg carries any other address. An unshield of uerth pays
+`receiver`, `MsgExecuteContractPrivate.contract`, and every staking valoper
+must be the lowercase canonical bech32; `MsgBindHandle.address` must be
+canonical lowercase bech32m (`erthz1...`); `MsgSendIBC.receiver` is the remote
+chain's address string. No private msg carries any other address. An unshield of uerth pays
 its fee from what it releases.
 
 `MsgShield` (signed) moves coins into the pool as a note to a pc with a
@@ -701,22 +730,24 @@ denom. The gas grant pays through it.
 
 ### 5.6 Chain mints
 
-`MintNote` (module -> note, with a required 177-byte v2 blind ciphertext;
+`MintNote` (module -> note, with a required 636-byte v2 blind ciphertext;
 refuses a value above 2^63−1), `MintNoteSplit` (a chain-priced value above
 2^63−1 minted as `ceil(v / (2^63−1))` notes to one pc and ciphertext, at most
 `MaxSplitNotes` = 128, each its own position and `shielded_mint` event; the
 owner checks each position's cm with that position's amount), `MintOpenNote`
-(the referral note: no ciphertext; the event carries `owner_pk`, `rho`,
-`rcm`). Chain mints have no cv: their value is public and enters through the
+(the referral note: no ciphertext; the event carries `diversifier`, `pk_d`,
+`rho`, `rcm`). Chain mints have no cv: their value is public and enters through the
 turnstile. Every note the chain mints to a hidden owner carries a ciphertext
 supplied by the msg that asks for it, bound by that msg's sighash (or
 signature) and emitted with the note.
 
 Events: `shielded_note {position, commitment, ciphertext, cv, out_ciphertext}`,
 `shielded_nullifier {nullifier}`, `shielded_root {root, tree_size, height}`,
-`shielded_shield`, `shielded_mint {…, amount, position, ciphertext; owner_pk,
-rho, rcm for an open note}`, `shielded_unshield`, `shielded_spend_to_module`,
-`shielded_fee`, `shielded_asset`, `wasm_vault_deposit`, `wasm_vault_refund`.
+`shielded_shield`, `shielded_mint {…, amount, position, ciphertext; diversifier,
+pk_d, rho, rcm for an open note}`, `shielded_unshield`, `shielded_spend_to_module`,
+`shielded_fee`, `shielded_asset`, `shielded_vault_deposit`, `shielded_vault_refund`,
+`shielded_vault_mint`, `shielded_vault_transfer`, `shielded_vault_burn`, `shielded_vault_swap`,
+`shielded_ibc_send`, `shielded_ibc_receive`, `shielded_ibc_refund`.
 
 ### 5.7 Assets
 
@@ -742,7 +773,8 @@ caller address (`app/wasm_vault.go`, `app/wasm_membership.go`).
   with `info.sender = WasmPrivateCallerAddress()` (deterministic, unspendable)
   and `info.funds = []` inside a `CacheContext` metered to `wasm_gas_limit`
   with the private-ante authorization stripped (`WithoutAuthorization`).
-- **Atomic revert refund.** In CheckTx/Simulate a failing or out-of-gas call
+- **Atomic revert refund.** CheckTx/ReCheckTx skip untrusted Wasm execution
+  (deferring it to FinalizeBlock); in Simulate a failing or out-of-gas call
   is rejected cleanly. In FinalizeBlock, contract state writes roll back, the
   `uerth` fee stays paid (preventing free-CPU DoS), and every deposited coin is
   atomically minted back to `refund_pc`/`refund_ciphertext` via `MintFromVault`
@@ -766,6 +798,40 @@ caller address (`app/wasm_vault.go`, `app/wasm_membership.go`).
   strips the parent's `vault_deposit` frame (`withoutVaultDeposit`), preventing
   a contract from spoofing or double-counting a deposit via reentrancy.
 
+### 5.9 Shielded IBC (`MsgSendIBC` & `shielded_ibc`)
+
+Users can send shielded pool notes over ICS-20 without exposing a transparent
+sender (`MsgSendIBC`, executed atomically in the ante via `app/ibc_shielded.go`),
+and receive inbound ICS-20 packets directly into the shielded pool by setting the
+packet `receiver` to the `shielded_ibc` module account and attaching a strict
+`earth_shield` JSON memo (`{ "earth_shield": { "pc": "<64-hex>", "ciphertext": "<base64 636B>" } }`).
+
+    MsgSendIBC { bundle, source_port, source_channel, receiver,
+                 timeout_revision_number, timeout_revision_height, timeout_timestamp,
+                 memo, fee, refund_pc, refund_ciphertext }
+    sighash fields: Bytes(source_port), Bytes(source_channel), Bytes(receiver),
+                    U64(timeout_revision_number), U64(timeout_revision_height),
+                    U64(timeout_timestamp), Bytes(memo), U64(fee),
+                    Bytes(refund_pc), Bytes(refund_ciphertext)
+
+- **Outbound (`MsgSendIBC`)**: Releases a single send-enabled non-excluded denom
+  from the bundle into `shielded_ibc`, initiates `ibctransfer.Transfer`, and records
+  `(port, channel, sequence) -> (refund_pc, refund_ciphertext, denom, amount)` in
+  `PendingIBCRefunds`. Rejects `src_callback` memos and enforces a 1 MiB ante
+  result-size cap. Gas (`PrivateActionGas`): `BasePrivateIBCGas` (150,000) +
+  `note_gas × refund_notes` + excess result-byte gas. On ack error or timeout,
+  `shieldedIBCMiddleware` atomically mints the refunded amount back to
+  `(refund_pc, refund_ciphertext)` via `MintNoteSplitRefund` (bypassing
+  `IsSendEnabledCoins` so stranded funds always return).
+- **Inbound (`shieldedIBCMiddleware`, IBC v1 & v2)**: Middleware order is
+  `boundedIBCModule -> PFM -> ibccallbacks -> shieldedIBCMiddleware -> ibctransfer`.
+  Direct transfers to `shielded_ibc` are blocked by `x/bank` `SendRestriction`
+  outside an explicit `ShieldedIBCDepositContext`. Valid `earth_shield` receives
+  execute inside a `CacheContext`, reject `dest_callback` co-occurrence, and mint
+  to the shielded pool via `MintNoteSplit`; any failure rolls back state and
+  returns an IBC error acknowledgement. `Query/ShieldedIBC` (`/earth/shielded/v1/ibc`)
+  reports the module account address.
+
 ---
 
 ## 6. Personhood and handles
@@ -773,7 +839,7 @@ caller address (`app/wasm_vault.go`, `app/wasm_membership.go`).
 All personhood private msgs carry `Bundle fee = 1` (its only balance is the
 uerth fee) and, except MsgRegister, a membership proof whose signal is the
 sighash. Gas: `proof_verification_gas + writes × note_gas` with writes:
-MsgClaimAnml 2, MsgClaimAnmlDays 1 + days (a claim proof, priced as one),
+MsgClaimAnmlDays 1 + days (a claim proof, priced as one; single-day MsgClaimAnml is retired, 0 gas),
 MsgSetCaretaker 4, MsgMoveCaretaker 6, MsgBindHandle 9,
 MsgMoveHandle 4 (the two moves carry a move proof instead, priced the same);
 MsgRegister: passport proof gas + DSC verification gas + 6 × note_gas (one
@@ -783,11 +849,11 @@ for a succession leaf).
 | --- | --- |
 | MsgRegister | idc, pc_anml, Bytes(ciphertext_anml), pc_erth, Bytes(ciphertext_erth), affiliate, Bytes(signature_algorithm), every public signal in order |
 | MsgClaimAnml | day, pc, Bytes(ciphertext) |
-| MsgClaimAnmlDays | first_day, day, pc, Bytes(ciphertext) |
-| MsgSetCaretaker | (option_id, percent) per entry |
-| MsgBindHandle | Bytes(handle), owner_pk, Bytes(ek_pub) (Bytes of nothing for a release) |
-| MsgMoveCaretaker | (none) |
-| MsgMoveHandle | Bytes(handle) |
+| MsgClaimAnmlDays | first_day, day, pc, Bytes(ciphertext), claim.root, len(claim.nullifiers), claim.nullifiers… |
+| MsgSetCaretaker | (option_id, percent) per entry, membership.root, membership.nullifier, max_predecessor |
+| MsgBindHandle | Bytes(handle), Fr(diversifier), Bytes(pk_d), Bytes(auth_d) (0 / empty / empty for a release), membership.root, membership.nullifier, max_predecessor |
+| MsgMoveCaretaker | move.root, move.old_nullifier, move.new_nullifier |
+| MsgMoveHandle | Bytes(handle), move.root, move.old_nullifier, move.new_nullifier |
 
 ### 6.1 Registration
 
@@ -854,7 +920,7 @@ and the cofactor is 1. x/pki verifies the DSC's CSCA signature natively:
 RSA PKCS#1 v1.5 (SHA-1 to SHA-512, SHA-224 included), RSA-PSS (MGF1 over
 the message hash and trailer 1 only, else refused), ECDSA on any of those
 curves or an explicit one.
-`ciphertext_anml`/`ciphertext_erth` are required 177-byte v2 ciphertexts.
+`ciphertext_anml`/`ciphertext_erth` are required 636-byte v2 blind ciphertexts.
 `MsgRegister` fields: fee 1, proof 2, public_signals 3, signature_algorithm 4,
 dsc_der 5, idc 6, pc_anml 7, ciphertext_anml 8, pc_erth 9, ciphertext_erth 10,
 affiliate_handle 15; 11–14 reserved.
@@ -865,14 +931,14 @@ pc_erth. **Referral note**: when it names `affiliate_handle` (a live handle;
 else `ErrNoReferrer` 1121), the chain mints the referrer's half itself, with
 `MintOpenNote`, to the address the handle resolves to at execution:
 
-    pc  = PC(handle owner_pk, rho, rcm)
+    pc  = PC(dpk(handle diversifier, handle pk_d), rho, rcm)
     rho = H(TAG_REFERRAL, nullifier, leaf_index, 0)
     rcm = H(TAG_REFERRAL, nullifier, leaf_index, 1)       (privacy.ReferralOpening)
 
 (nullifier = the passport nullifier, leaf_index = the new identity leaf:
 unique per registration). The note has no ciphertext; its `shielded_mint`
-event carries `owner_pk`, `rho`, `rcm` (hex) beside `amount` and `position`;
-the handle owner's wallet takes every mint whose owner_pk is its own and
+event carries `diversifier`, `pk_d`, `rho`, `rcm` (hex) beside `amount` and `position`;
+the handle owner's wallet checks `pk_d == ivk · g_d` (deriving `dpk`) and
 checks the cm. Publishing the opening is safe: recipient and amount are
 public, and the spend nullifier needs nk. With no referrer only the
 registrant's half is drawn; the other half stays in the option's pool. A
@@ -908,9 +974,10 @@ budget/8 per block; normally the block it expires).
 
 ### 6.2 Handles
 
-A registered human's name in a public directory, resolving to a shielded
-address (owner_pk, ek_pub). One handle per human: claimed with a membership
-proof in the handle scope.
+A registered human's name in a public directory, resolving to a diversified
+shielded address `erthz1...` (`0x02 || diversifier(11) || compress(pk_d)(32) || compress(auth_d)(32)`, 76 bytes / 134 chars).
+On-chain `Handle` stores `(diversifier, pk_d, auth_d)`, and `MsgBindHandle` binds `Bytes(auth_d)` in its sighash.
+One handle per human: claimed with a membership proof in the handle scope.
 
 - Live while now < expires_at (resolves; the owner renews by binding again:
   now + handle_lease_seconds). Renewal period while expires_at ≤ now <
@@ -1038,7 +1105,7 @@ next switch, so there is no need to move at once, and a move right after a
 switch links them by timing: switches are rare public MsgRegister txs (both
 idcs and the passport nullifier are on the registration record), and a
 `handle_moved` or `move_caretaker` a few blocks later ties the handle, its
-`owner_pk`, or the split to that passport for anyone who can compute the
+shielded address (`erthz1...`), or the split to that passport for anyone who can compute the
 passport nullifier. The move's anonymity set is the successions whose
 successor is still live, small at first. So the wallet, once a switch has
 landed, suggests waiting a random delay (hours to days) before moving and
@@ -1070,7 +1137,7 @@ scopes[7], nullifiers[7], signal, max_activation`. Constraints:
     activated_at <= max_activation
     signal bound (the msg's sighash)
 
-`max_activation` is `(first_day - 1) × 86400`, MsgClaimAnml's bound for
+`max_activation` is `(first_day - 1) × 86400 − 1`, MsgClaimAnml's bound for
 `first_day`. Each later day's bound is later, so the one bound is each day's
 own: a fresh registration still first claims on the day after next, and a
 switch's new identity still cannot claim a day its predecessor could have
@@ -1104,9 +1171,9 @@ membership proof and a fee bundle (`Bundle fee`, whole uerth balance).
 
 | Msg | scope | sighash fields | gas writes |
 | --- | --- | --- | --- |
-| MsgVoteProposal | proposal(id, round) | proposal_id, option | 2 |
-| MsgProposeRemoval | propose_removal(option, day) | option_id | 4 |
-| MsgVoteRemoval | removal(ballot_id) | option_id, option | 2 |
+| MsgVoteProposal | proposal(id, round) | proposal_id, option, membership.root, membership.nullifier | 2 |
+| MsgProposeRemoval | propose_removal(option, day) | option_id, membership.root, membership.nullifier | 4 |
+| MsgVoteRemoval | removal(ballot_id) | option_id, option, membership.root, membership.nullifier | 2 |
 
 A proposal vote excludes the proposal's subjects (the signer or country it
 revokes) and requires `max_predecessor = round opened − activation margin`
@@ -1140,7 +1207,7 @@ nothing routes around).
 Params: `epoch_seconds` (1 day), `stake_root_window_seconds` (14 days),
 `min_position` (1 ERTH: the smallest Groundworks vote weight, derth × epoch
 rate; named for the retired positions, kept so the launch genesis reads),
-`min_delegation` (1 ERTH).
+`min_delegation` (0, no minimum).
 
 ### 8.1 One stake note per validator
 
@@ -1150,7 +1217,8 @@ the stake proof merges into the owner's existing note: one note per (owner,
 validator). The credit follows the live rate, so **the wallet names the
 credit and the chain checks the price**: the credited derth is a public input,
 refused unless the value buys it at the live rate (`derth ≤ floor(amount × S
-/ B)`, `= amount` while S = 0; `derth ≥ min_delegation`). What the value buys
+/ (B × factor))`, `floor(amount / factor)` while S = 0, where `factor =
+book_scale / vintage_scale`, 8.9; `amount ≥ min_delegation`). What the value buys
 beyond it stays in the book (every holder's rate). A quote the rate outran is
 refused in the ante at no cost.
 
@@ -1166,14 +1234,15 @@ looks like a partial one). No stake note's amount is ever public.
                 credit_ciphertext 13, clear_before 14, debt_root 15,
                 groundworks_tags 16 (exactly 2), credit_groundworks_tag 17,
                 vote_tag 18, vote_weight 19, credit_vote_tag 20, credit_vote_weight 21,
-                pending_key 22, pending_time 23, pending_exposed 24}
+                pending_key 22, pending_time 23, pending_exposed 24,
+                rk 25 (64 B), spend_auth_sig 26 (96 B)}
                 reserved 4, 5, 6, 7, 8 ("commitments", "ciphertexts", "spc_mint",
                 "owner_tag", "spc_ciphertext")
 
     StakeFields = anchor, nf_0, nf_1, cm, Bytes(ct), credit_nf, credit_cm, Bytes(credit_ct),
                   clear_before, debt_root, gw_0, gw_1, credit_gw,
                   vote_tag, vote_weight, credit_vote_tag, credit_vote_weight,
-                  pending_key, U64(pending_time), U64(pending_exposed)
+                  pending_key, U64(pending_time), U64(pending_exposed), rk_x, rk_y
                   (absent ciphertext: Bytes of nothing)
 
 Every staking msg's sighash binds the StakeFields first, then its own fields.
@@ -1208,7 +1277,7 @@ Every staking msg: `bundle` (fee: whole uerth balance, except MsgDelegate),
 | Restake {bundle 1, validator 2, stake 4, groundworks_split 5, vintage 6} | derth/<v>/<vintage> (live) | – | – | spend + create | Bytes(validator), Bytes(SplitsBytes(groundworks_split)) [, U64(vintage)] |
 | Undelegate {bundle 1, validator 2, amount 3, stake 5, pc 6, ciphertext 7, groundworks_split 8, vintage 9} | derth/<v>/<vintage> (live, or retired: a withdrawal, 8.9) | v_out = amount | – | spend + create | Bytes(validator), amount, pc, Bytes(ciphertext), Bytes(SplitsBytes(groundworks_split)) [, U64(vintage)] |
 | Redelegate {bundle 1, src_validator 2, dst_validator 3, amount 4, stake 5, dst_derth 6, move_time 7, groundworks_split 8, vintage 9, credit_vintage 10} | derth/<src>/<vintage> (live) | v_out = amount | derth/<dst>/<credit>, cr_v_in = dst_derth, cr_move_time = move_time | spend + create, both lanes | Bytes(src), Bytes(dst), amount, dst_derth, move_time, Bytes(SplitsBytes(groundworks_split)) [, U64(vintage)] [, U64(credit_vintage)] |
-| CheckIn {bundle 1, validator 2, from_vintage 3, amount 4, stake 5, groundworks_split 6, credit_vintage 7} | derth/<v>/<from_vintage> (live, before credit) | v_out = amount | derth/<v>/<credit>, cr_v_in = amount, cr_move_time = 0 | spend + create, both lanes | Bytes(validator), U64(from_vintage), U64(amount), Bytes(SplitsBytes(groundworks_split)) [, U64(credit_vintage)] |
+| CheckIn {bundle 1, validator 2, from_vintage 3, amount 4, stake 5, groundworks_split 6, credit_vintage 7} | derth/<v>/<from_vintage> (live, before credit) | v_out = amount | derth/<v>/<credit>, cr_v_in = amount × (scale_to / scale_from), cr_move_time = 0 | spend + create, both lanes | Bytes(validator), U64(from_vintage), U64(amount), Bytes(SplitsBytes(groundworks_split)) [, U64(credit_vintage)] |
 
 `<vintage>`, `<now>` and `<credit>` are YYYYMM months (8.9; `<credit>` is
 `credit_vintage`, 0 meaning `<now>`: the current month, or the previous one
@@ -1219,7 +1288,7 @@ names the base vintage; a non-zero `vintage` is appended to its sighash as
 never share a sighash. MsgCheckIn always names its month (never 0).
 
 "spend" = nf_0 **and** nf_1 non-zero: each slot spends a note or pads with
-its own would-be nullifier `H(TAG_NF, nk, rho, 0)` for a fresh random rho
+its own would-be nullifier `H(TAG_SNF, nk, rho, 0)` for a fresh random rho
 (amount 0), so a merge of two notes and a spend of one look the same; a zero
 nf_1 beside a non-zero nf_0 is refused (a format change from "nf_1
 optional"; wallets always pad slot 1); likewise both lane-A Groundworks
@@ -1287,12 +1356,13 @@ shares in no reward it did not earn.
 
 - The proof spends a live vintage's derth/<v> asset, `v_out = amount`
   (at most the vintage's supply), change or a zero note back.
-  `pc` is a pool pc (normally the wallet's own) and `ciphertext` its 177-byte
+  `pc` is a pool pc (normally the wallet's own) and `ciphertext` its 636-byte
   v2 blind ciphertext, both bound by the sighash and checked like any mint.
   An undelegation worth more than 2^63−1 is refused.
-- The chain books the derth's live value u into the epoch's UnbondRecord
-  (requested, target, outstanding += u; pending_undelegation; supply and
-  the vintage's supply −= amount)
+- The chain books the derth's live value `u = floor(amount × factor × B / S)`
+  into the epoch's UnbondRecord (requested, target, outstanding += u;
+  pending_undelegation; `S_v −= amount × factor` and the vintage's supply
+  `−= amount`, where `factor = book_scale / scale_m`, 8.9)
   and queues an `UnbondPayout {id, validator, epoch, value = u, pc,
   ciphertext, payout_attempts, retry_at}`.
 - The epoch end undelegates each record's target from x/staking; maturity
@@ -1340,8 +1410,9 @@ The payout's pc and ciphertext link the undelegate tx to its payout notes
   digits (`RoundVoteWeight`: 399,999,999 -> 399,000,000; `VoteWeightSigFigs`
   = 3), so weights fall in shared buckets; options valid.
 - The chain refuses: no open snapshot, a snapshot without nf_root (1106), a
-  debt_root that is not current, weight above the validator's snapshot
-  supply (1103), any vote nullifier already used on the proposal
+  debt_root that is not current, scaled weight `weight × (snap_scale /
+  vintage_scale)` above the validator's snapshot supply (1103), any vote
+  nullifier already used on the proposal
   (`UsedVoteNullifiers`; `ErrVoteNullifierUsed` 1119, final, no re-vote), a
   vintage retired by now (1121) or after the snapshot's month
   (`ProposalSnapshot.vintage` field 10, 1122). The snapshot's per-validator supply is derth_supply,
@@ -1349,8 +1420,8 @@ The payout's pc and ciphertext link the undelegate tx to its payout notes
   retired keeps counting until the proposal ends (as a vote outlives the
   stake that cast it, audit F6).
 - It records ONE StakeVote under `0x00 || vote_nullifiers[0]` with both
-  `vote_nullifiers` (field 7) and derth = weight, and marks both used on the
-  proposal (padding included). Nothing is spent or minted.
+  `vote_nullifiers` (field 7) and `derth = weight × (snap_scale /
+  vintage_scale)`, and marks both used on the proposal (padding included). Nothing is spent or minted.
   Event `shieldedstaking_stake_vote` carries `vote_nullifiers`
   (comma-separated hex, slot order).
 - Tally: weight at the snapshot rate; private votes are fractions of the
@@ -1447,8 +1518,9 @@ integers); each cast and cancel adds or removes exactly the vote's own
 terms. All of v's votes are ONE weighted voter in x/allocation, key
 `"gwpos/" || val_bytes` (26 or 38 bytes, never an account's 20/32 or a
 nullifier's 32), with weight per option `trunc(epoch_rate_v × Σ over v's
-live vintages m of T[v][m][o] / 100)` (`Voter.option_weights`,
-`allocation.SetWeightedVoter`), beside the operator's self-bond. The epoch
+live vintages m of T[v][m][o] × (book_scale / scale_m) / 100)` (`Voter.option_weights`,
+`allocation.SetWeightedVoter`; `min_position` and `voteWeight` likewise scale raw
+derth by `book_scale / scale_m`), beside the operator's self-bond. The epoch
 end, a later book in the sweep, a slash and both books of a redelegation
 (and the source and every destination of a slashed redelegation) re-file one
 voter per validator at the end of the block. A Groundworks stream reset is
@@ -1481,7 +1553,7 @@ Groundworks votes and the next vote id.
 
 1. The module's rewards at src and dst are withdrawn into their queues (W ->
    P: neither backing changes).
-2. `u = floor(amount × B_src / S_src)`.
+2. `u = floor(amount × factor_src × B_src / S_src)` (where `factor_src = book_scale_src / scale_{src,vintage}`, 8.9).
 3. Pro rata to src's book: `queued = floor(u × P_A / (D_A − U_A + P_A))` out
    of the queue as a book entry, `bonded = u − queued` (never above D_A −
    U_A). Queue first only where no slash can reach src's stake: src is
@@ -1507,14 +1579,14 @@ Groundworks votes and the next vote id.
    the validator's unbonding time and height. Entries at height ≤ 0 are not
    counted and never merge.
 5. dst credits `dst_derth` (`creditDst`: ≤ what arrived buys at dst's rate,
-   B and S before the move; ≥ min_delegation); supply checkpoints for open
+   B and S before the move); supply checkpoints for open
    snapshots are written first.
 6. The proof's lanes spend the src notes and the dst note (or padding), and
    create the change and the merged, **labelled** dst note.
 
 `move_time` must be within `[block time − MoveTimeSlackSeconds (600), block
 time]`. Refusals: same validator (1120), dst not delegatable (1102), more
-derth than exists, value or credit below min_delegation or above a note, a
+derth than exists, value `u` below `min_delegation` or above a note, a
 credit the value does not buy (1103), move_time out of range (1120).
 
 A move with an entry is recorded (`Move {key, src, dst, height, move_time,
@@ -1674,16 +1746,33 @@ Lanes must match their assets as the circuit already enforces (one asset
 per lane), so a restake, a merge or a Groundworks re-vote happens within
 one vintage.
 
-**Supply per vintage.** `VintageSupplies[(v, m)]` = S_{v,m} (prefix 62);
-`derth_supply_v` = Σ over v's stored vintages (live, or retiring until the
-epoch end books them; never also retired: invariant 11). Every creation and destruction of derth has a
-public amount and is booked to its vintage: a delegation (+derth, the credit
-month), an undelegation (−amount, its vintage), a redelegation (−amount at
-src's vintage, +dst_derth at dst's credit month), a check-in (−amount
-from_vintage, +amount the credit month), a slash debt (−each in-window
-move's part at the vintage its credit landed in, `Move.vintage`; a late
-move's part is not booked, 8.7), a retirement (−S_{v,m}). One pot per validator:
-the rate stays `B_v / S_v` over every live vintage.
+**Supply and per-vintage scaling (`scale`, v1.6.0).** `VintageSupplies[(v, m)]`
+= S_{v,m} (prefix 62) stores raw derth of vintage `m`, and `VintageScales[(v, m)]`
+(prefix 69) stores `m`'s immutable power-of-10 scale `scale_m ≤ book_scale`
+(locked on first use via `lockVintageScale`; 0 means 1, capped at `maxBookScale`
+= 10^18). Each validator book keeps a monotonically non-decreasing power-of-10
+`scale` (`ValidatorState.scale`, field 10; `scale_at_block_start`, field 11),
+with `DerthSupply`, `EpochRate`, and `SlashDebt` denominated at `book_scale`.
+One raw derth unit of vintage `m` represents `factor = book_scale / scale_m`
+canonical book units, so `derth_supply_v = Σ over v's stored vintages of
+S_{v,m} × (book_scale / scale_m)` (live, or retiring until the epoch end books
+them; never also retired: invariant 11). Whenever a new UTC month opens (or at
+epoch end while the current month has no stake and no locked scale) and
+`B_v / S_v ≥ 10`, `maybeBumpScale` multiplies `book_scale`, `DerthSupply`, and
+`SlashDebt` by the largest power of 10 keeping the new month's rate in
+`[1.0, 10.0)` (dividing `EpochRate` by that same multiplier, checkpointing the
+pre-bump supply/scale first, and emitting `shieldedstaking_scale_bump
+{validator, vintage, scale, multiplier}`). Existing vintages keep their
+original scale untouched. Every creation and destruction of derth has a public
+amount and is booked to its vintage (and multiplied by `factor` in
+`derth_supply_v`): a delegation (+derth, the credit month), an undelegation
+(−amount, its vintage), a redelegation (−amount at src's vintage, +dst_derth at
+dst's credit month), a check-in (−amount from_vintage, +creditAmt = amount ×
+(scale_to / scale_from) in the credit month), a slash debt (−each in-window
+move's part at the vintage its credit landed in, `Move.vintage`; a late move's
+part is not booked, 8.7), a retirement (−S_{v,m} × factor). One pot per
+validator: the canonical rate stays `B_v / S_v` over every live vintage (and
+vintage `m`'s per-raw-derth rate is `factor × B_v / S_v`).
 
 **Retirement.** From 00:00 UTC on the 1st of m + 13, vintage m takes no
 msg but a withdrawal (by block time). Two steps follow.
@@ -1705,8 +1794,8 @@ across the pass's blocks (audit 1, L1).
 ended): each book's retired vintages, oldest first (all a halt skipped),
 leave its supply. Per (v, m) with S_{v,m} > 0:
 
-    V = floor(S_{v,m} × B_v / S_v)        (B, S live, at the epoch end; floored toward the pool)
-    S_v −= S_{v,m}; S_{v,m} removed (the supply is checkpointed first: snapshots keep theirs)
+    V = floor(S_{v,m} × factor × B_v / S_v)  (factor = book_scale / scale_m; B, S live, at the epoch end; floored toward the pool)
+    S_v −= S_{v,m} × factor; S_{v,m} removed (the supply is checkpointed first: snapshots keep theirs)
     record (v, epoch that ended): requested, target, outstanding += V; pending_undelegation += V
     UnbondPayout {id, v, epoch, value V, no pc, no ciphertext}   (held: in no queue, never paid by itself)
     RetiredVintage {validator, vintage, supply, value V, payout_id, epoch,
@@ -1804,16 +1893,16 @@ of the source; no one profits.
 **Check-in** (`MsgCheckIn`, 8.3): lane A spends notes of `from_vintage`
 (live, before the credit month), `v_in` 0, `v_out = amount` (a kept
 label's exposure and any change stay in from_vintage); lane B credits
-`amount` to the credit month's note, unlabelled (`cr_move_time` 0; its
-input an unlabelled note of that vintage or padding). The chain checks the
-validator, the credit month (`credit_vintage`), that from_vintage is live
-and older than it, and amount ≤ S_{v,from}; it moves amount from
-S_{v,from} to S_{v,credit}: no
-x/staking action, no value moves, the rate does not change. Inputs' tags
-cancel their votes; the outputs may vote with the split (lane A's in
-from_vintage, lane B's in the current one). Gas: a restake's base over two
-lanes. Event `shieldedstaking_check_in {validator, from_vintage,
-to_vintage, derth}`.
+`creditAmt = amount × (scale_to / scale_from)` to the credit month's note,
+unlabelled (`cr_move_time` 0; its input an unlabelled note of that vintage or
+padding). The chain checks the validator, the credit month (`credit_vintage`),
+that from_vintage is live and older than it, and amount ≤ S_{v,from}; it
+deducts `amount` from S_{v,from} and adds `creditAmt` to S_{v,credit} (canonical
+`DerthSupply` is unchanged): no x/staking action, no value moves, the rate does
+not change. Inputs' tags cancel their votes; the outputs may vote with the split
+(lane A's in from_vintage, lane B's in the current one). Gas: a restake's base
+over two lanes. Event `shieldedstaking_check_in {validator, from_vintage,
+to_vintage, derth}` (where `derth` is `creditAmt`).
 
 **Groundworks** (8.6): votes are per note as before, with their vintage;
 totals are kept per vintage (`T[v][m][o]`) and the voter is Σ over the live
@@ -1825,10 +1914,13 @@ Pending exposure maturity, the minimum vote and ResetAllocations' epoch
 behave as before.
 
 **Gov** (8.5): a stake vote names its vintage, refused when retired or
-after the snapshot's month; the snapshot supply is derth_supply (live
-vintages, and a retiring one until the epoch end books it: its value is
-still bonded in the module's delegation then); a vote already cast keeps
-counting when its vintage retires mid-vote.
+after the snapshot's month; the snapshot supply is derth_supply at the
+snapshot's checkpointed scale (`SupplyCheckpoint.scale`, field 4), and a
+`MsgStakeVote`'s raw `weight` is multiplied by `snap_scale / vintage_scale` so
+weights across differently scaled vintages compare in one unit (live vintages,
+and a retiring one until the epoch end books it: its value is still bonded in
+the module's delegation then); a vote already cast keeps counting when its
+vintage retires mid-vote.
 
 **Queries.** Wallets never name a validator:
 
@@ -1839,11 +1931,11 @@ counting when its vintage retires mid-vote.
   100, `next_key` only) of every validator's vintages: `VintageBookEntry
   {validator, vintage, denom, state (live | retiring | retired), supply
   (live, retiring), retires_at, retired (RetiredVintage), record (while
-  value is held), expected_completion}`. A wallet reads it whole and picks
+  value is held), expected_completion, scale}`. A wallet reads it whole and picks
   its own.
 - `Query/Vintages {validator, pagination}`
   (`/earth/shieldedstaking/v1/vintages/{validator}`, for explorers):
-  the clock, `live` (vintage, denom, supply, retires_at), `retiring` (the
+  the clock, `live` (vintage, denom, supply, retires_at, scale), `retiring` (the
   same, with `expected_completion`), `retired` (paged by month, at most 100:
   each RetiredVintage with its denom, `expected_completion` and, while value
   is held, its unbond record: status, completion_time, payout).
@@ -1933,9 +2025,6 @@ the base vintage (`base_vintage` in genesis).
     | `lease_retire_failed` | `stream`, `lapser` (`account`), `key` (voter), `expires_at`, `retry_at`, `error` | a due lease could not be retired; it counts until `retry_at` and retries daily for ever | any occurrence (page) |
     | `lease_settle_held` | `stream`, `expires_at` | a settle other than the sweep met a due lease and held the index there; should never happen | any occurrence (page) |
     | `lease_backlog_drained` | `stream`, `lapse_seconds` | one sweep walked more than 1000 lapse seconds (a halt's backlog), exact but slow | informational |
-
-    x/shieldedstaking also emits `shieldedstaking_epoch_failure` (`stage`
-    `lapse_groundworks`) alongside `lease_retire_failed`.
 - The gov module account is on the blocked list.
 
 ---
@@ -1994,9 +2083,12 @@ atomically with the spend):
 ### 11.1 x/shielded
 
 Genesis fields: params 1, assets 2, commitments 3 (the note tree, in
-position order), nullifiers 4, roots 5, turnstiles 6. InitGenesis rebuilds
-the tree and checks the recorded roots against it; the turnstile invariant
-(5.3) checks every turnstile against the bank.
+position order), nullifiers 4, roots 5, turnstiles 6, vault_balances 7,
+pending_ibc_refunds 8. InitGenesis rebuilds the tree and checks the recorded
+roots against it; the turnstile (5.3) and vault (`AssertVaultInvariants`)
+invariants check every balance against the bank, and `AssertShieldedIBCInvariants`
+asserts that `shielded_ibc` holds zero resting bank balance (in-flight
+`PendingIBCRefunds` coins sit in ICS-20 channel escrow or burned vouchers).
 
 ### 11.2 x/shieldedstaking
 
@@ -2007,8 +2099,10 @@ stake_nullifiers 10 (insertion order), stake_roots 11, snapshot_seq 12,
 supply_checkpoints 13, epoch_sweep 14, pending_releases 15, retiring_escrows
 16, unbond_payouts 17, next_unbond_payout_id 18, moves 19, debt_rows 20
 (insertion order, latest retained), max_unbonding_seconds 21, base_vintage
-22 (0: InitGenesis takes the genesis month), vintage_supplies 23,
-retired_vintages 24 (8.9). `ValidatorState.slash_debt` is field 9. The
+22 (0: InitGenesis takes the genesis month), vintage_supplies 23 (each carrying
+its `scale` field 4), retired_vintages 24, max_clear_before 25 (8.9).
+`ValidatorState.slash_debt` is field 9, `scale` is field 10, and
+`scale_at_block_start` is field 11; `SupplyCheckpoint.scale` is field 4. The
 vintage sweep is not exported (the first block after import sweeps every
 book again; retiring is idempotent).
 
@@ -2034,9 +2128,10 @@ Groundworks vote's derth + pending outside 1..2^63−1 (either negative), a
 pending exposure without its move key, move time and matures_at (or those
 without a pending exposure), a malformed, zero or repeated
 tag, a vote without a split or a vintage, or with a lease; a
-vintage supply that is not positive, repeated, not a vintage or at a
-validator with no book, or a book whose derth_supply is not its vintage
-supplies' sum; a retired vintage with remaining_supply outside
+vintage supply that is negative (or zero without a locked `scale > 0`), has an
+invalid scale (not 0 or a power of 10 ≤ 10^18, or exceeding the book's scale),
+is repeated, not a vintage or at a validator with no book, or a book whose
+`derth_supply` is not `Σ S_{v,m} × (book_scale / scale_m)`; a retired vintage with remaining_supply outside
 1..supply or remaining_value above value, or whose held payout (no pc) is
 missing, shared or not its remaining_value; a payout with no pc that no
 retired vintage holds; move and debt row keys not
@@ -2077,8 +2172,9 @@ redelegation record decoded once a pass):
     its height with its completion; retained is its row's (or its credit);
     the debt tree's size is 0 or 1 + its last leaf index, one key and one
     retained per leaf; no slash left watched outside BeginBlock.
-11. Stake vintages: derth_supply_v == Σ v's stored vintage supplies (each
-    positive, none without a book); once the month's sweep is done every
+11. Stake vintages: `derth_supply_v == Σ S_{v,m} × (book_scale / scale_m)` over
+    v's stored vintage supplies (each positive, valid power-of-10 `scale_m ≤
+    book_scale`, none without a book); once the month's sweep is done every
     stored vintage is live; every retired vintage has 0 < remaining_supply
     ≤ supply, remaining_value ≤ value and, while value remains, a held
     payout (no pc) of exactly remaining_value.
@@ -2116,25 +2212,32 @@ publicly, everywhere; prefer the public IP. (Audit round 2, CD-4.)
 
 ### 12.1 Ciphertexts
 
-    v1 note (every bundle output, 217 bytes):
-      ct  = epk (32) || ChaCha20-Poly1305(key, nonce = 12 zero bytes, pt)
-      key = HKDF-SHA256(X25519(esk, ek_pub), salt "earth.note.v1", info epk || cm)
-      pt  = 0x01 || asset_id (32) || value (u64 BE) || rho (32) || rcm (32) || memo (64)
+    v2 regular note (every bundle output, 676 bytes, single-curve Grumpkin DH + ZIP-212 rseed + ZIP-302 512B memo):
+      ct  = compress(epk) (32) || ChaCha20-Poly1305(key, nonce = 12 zero bytes, pt)
+      key = HKDF-SHA256(compress([esk] * pk_d), salt "earth.note.v2", info epk || cm)
+      pt  = 0x02 || diversifier (11) || asset_id (32) || value (u64 BE) || rho (32) || rseed (32) || memo (512)
 
-    v2 amount-blind note (every chain mint to a hidden owner, 177 bytes):
-      salt "earth.note.v2", info epk
-      pt  = 0x02 || rho (32) || rcm (32) || memo (64)
+    v2 amount-blind note (every chain mint / contract payout / IBC inbound note, 636 bytes):
+      salt "earth.blind.v2", info epk
+      pt  = 0x03 || diversifier (11) || rho (32) || rseed (32) || memo (512)
 
-    wallet stake note (every stake proof output, 201 bytes):
-      ct  = epk (32) || AEAD(0x04 || asset_id (32) || amount (u64) || rho (32) || rcm (32) ||
+    v2 outgoing viewing ciphertext (every bundle action `out_ciphertext`, 112 bytes):
+      ock = HKDF-SHA256(ovk, salt "earth.out.v2", info cm (32) || cv (64) || epk (32))
+      out = ChaCha20-Poly1305(ock, nonce = 12 zero bytes, compress(pk_d) (32) || compress(auth_d) (32) || esk (32))
+
+    wallet stake note (every stake proof output, 201 bytes, Grumpkin DH under pk_stake = [ivk] * G_STAKE):
+      key = HKDF-SHA256(compress([esk] * pk_stake), salt "earth.stake.v3", info epk || cm)
+      ct  = compress(epk) (32) || ChaCha20-Poly1305(key, nonce = 12 zero bytes,
+                             0x04 || asset_id (32) || amount (u64) || rho (32) || rcm (32) ||
                              move_key (32) || move_time (u64) || exposed (u64)) || tag (16)
 
-A v2 ciphertext is bound to its note by the cm check: the owner opens it,
-recomputes pc and cm from the published denom and amount, and accepts only a
+A v2 blind ciphertext is bound to its note by the cm check: the owner opens it,
+recomputes dpk, rcm, pc, and cm from the published denom and amount, and accepts only a
 matching cm. The chain checks only the stake ciphertext's length (the wallet
 defines its AEAD). Wallets keep no self-mint counters: every owned note is
-found by trial decryption and the cm check, or (referral notes) by owner_pk.
-Ciphertexts in msgs are at most `MaxCiphertextBytes` (1,024).
+found by trial decryption and the cm check, or (referral notes) by handle dpk.
+Every ciphertext in msgs has a fixed exact size (`NoteCiphertextBytes = 676`,
+`BlindCiphertextBytes = 636`, `OutCiphertextBytes = 112`, `WalletStakeCiphertextBytes = 201`).
 
 ### 12.2 Building txs
 
@@ -2192,23 +2295,25 @@ Ciphertexts in msgs are at most `MaxCiphertextBytes` (1,024).
   `rewards` W, and `redelegations` (the module's x/staking entries out of it
   per destination: `entries`, `counted_entries`, for MsgRedelegate's gas,
   8.3). Snapshots (votes) and the debt tree are global queries already.
-- **Delegate quote**: B and S from the list; derth = floor(amount ×
-  S / B) less a margin for the rate's drift until the tx lands (~10 ppm), or
-  amount exactly while S = 0. Lane A spends your derth/<v> note or pads (a
-  fresh rho, position 0, nf = H(TAG_SNF, nk, rho, 0)); output = old + derth (a
-  labelled input keeps its label and exposure).
+- **Delegate quote**: B, S, and book `scale` from the list (plus the target
+  vintage's `scale_m`, `factor = book_scale / scale_m`); `derth = floor(amount ×
+  S / (B × factor))` less a margin for the rate's drift until the tx lands
+  (~10 ppm), or `floor(amount / factor)` while S = 0. Lane A spends your
+  derth/<v> note or pads (a fresh rho, position 0, nf = H(TAG_SNF, nk, rho, 0));
+  output = old + derth (a labelled input keeps its label and exposure).
 - **Undelegate**: the change, or a zero note (amount 0, fresh rho/rcm)
   when nothing is left; a labelled note releases only its unexposed part (or
-  clears first). Undelegate: a fresh pool opening, pc = PC(owner_pk, rho,
-  rcm), ciphertext = EncryptBlindNote(rho, rcm, memo) to your own key;
-  remember payout_id; find the payout by trial decryption of `shielded_mint`
+  clears first). Undelegate: a fresh pool opening to a diversified address
+  `(d, pk_d)`, `pc = PC(dpk, rho, rcm)`, `ciphertext = EncryptBlindNote(d,
+  rho, rseed, memo)` to your own address; remember `payout_id`; find the payout
+  by trial decryption of `shielded_mint`
   (several notes may share one ciphertext) or by
   `shieldedstaking_unbond_payout.payout_id`.
-- **Redelegate quote**: value = amount × rate_src; dst_derth =
-  floor(arrives × S_dst / B_dst) less both rates' margins, arrives = value −
-  1,001 uerth (a bonded part up to 0.001 ERTH stays with src and x/staking
-  truncates a uerth), or value exactly when src is Unbonded and its queue
-  covers it. The split (8.7 step 3) uses src's `delegation` D, `book` U and
+- **Redelegate quote**: `value = floor(amount × factor_src × B_src / S_src)`;
+  `dst_derth = floor(arrives × S_dst / (B_dst × factor_dst))` less both rates'
+  margins, arrives = value − 1,001 uerth (a bonded part up to 0.001 ERTH stays
+  with src and x/staking truncates a uerth), or value exactly when src is
+  Unbonded and its queue covers it. The split (8.7 step 3) uses src's `delegation` D, `book` U and
   queue P + `rewards` W (the rewards join the queue first); dst must be
   `delegatable`. Lane A as an undelegation; lane B spends your unlabelled
   derth/<dst> note (or pads), cr_v_in = dst_derth, cr_move_time = move_time =
@@ -2306,10 +2411,14 @@ router, wrapped in place; nested msgs count once, in the outer msg):
 | how bytes count | at their worst-case JSON size, as RPC and LCD answers write them: each event string byte 1, or 2 for `"` `\` and `\n`-style escapes, or 6 for `<` `>` `&`, other control characters and invalid UTF-8 (U+2028/2029: 6 for 3); msg responses 2 per byte (hex in the LCD). Escape-free ASCII counts its length, so the chain's flows cost the same (R8-D-1 follow-up) |
 
 A block then holds at most ~10 MB of results (5 MB paid at max_gas 100M, or
-~1,100 contract txs at the free tier). The ante phase is not metered: a signed
-tx's ante events are under 1 KB, a private tx's (its notes and nullifiers,
-6.5 KB at most) are fixed by its shape and capped per block by
-`max_private_actions_per_block`. An ICS-20 MsgRecvPacket is 3.7 KB, 168 KB
+~1,100 contract txs at the free tier). Standard ante events for a signed tx are
+under 1 KB, while a private tx's bundle ante events (~1.4 KB per action for v2
+676B ciphertexts, 112B `out_ciphertext`, and 64B `cv` — ~22.6 KB at 16 actions,
+~45 KB at 32) are fixed by its shape and capped per block by
+`max_private_actions_per_block`. Ante-executed variable-output actions
+(`MsgExecuteContractPrivate` and `MsgSendIBC`) enforce explicit 1 MiB result
+caps and excess result-byte gas pricing (`app/resultcap`, `app/wasm_vault.go`,
+`app/ibc_shielded.go`). An ICS-20 MsgRecvPacket is 3.7 KB, 168 KB
 with ibc-go's 32 KiB memo maximum, 823 KB when that memo is all '<' (the
 packet's JSON escapes it, and core logs the packet hex-encoded twice). A
 packet to a contract port or the ICA host has no memo cap and can carry

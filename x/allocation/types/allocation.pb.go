@@ -112,7 +112,6 @@ type AllocationOption struct {
 	// stream is the emission stream this option draws from.
 	Stream StreamId `protobuf:"varint,10,opt,name=stream,proto3,enum=earth.allocation.v1.StreamId" json:"stream,omitempty"`
 	// title is a short display name for the option (max 64 bytes).
-	// Added in v3.1.0; pre-upgrade options are backfilled by the v3.1.0 upgrade migration.
 	Title       string         `protobuf:"bytes,12,opt,name=title,proto3" json:"title,omitempty"`
 	Description string         `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
 	Kind        AllocationKind `protobuf:"varint,3,opt,name=kind,proto3,enum=earth.allocation.v1.AllocationKind" json:"kind,omitempty"`

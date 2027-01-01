@@ -64,6 +64,17 @@ func windowStart(rec types.RootRecord) int64 {
 	return rec.Time
 }
 
+// rootsTimeKey is rec's key in RootsByTime: SupersededAt for every superseded
+// root (when its anchor window starts), and Time+1 for the latest root
+// (SupersededAt == 0) so the latest root always sorts strictly after the root
+// it just superseded at the same block time.
+func rootsTimeKey(rec types.RootRecord) int64 {
+	if rec.SupersededAt != 0 {
+		return rec.SupersededAt
+	}
+	return rec.Time + 1
+}
+
 // supersede marks the record of root (the latest until now) as replaced at
 // t, moving its by-time entry to t.
 func (k Keeper) supersede(ctx context.Context, root []byte, t int64) error {
@@ -73,14 +84,14 @@ func (k Keeper) supersede(ctx context.Context, root []byte, t int64) error {
 	} else if err != nil {
 		return err
 	}
-	if err := k.RootsByTime.Remove(ctx, collections.Join(windowStart(rec), rec.Root)); err != nil {
+	if err := k.RootsByTime.Remove(ctx, collections.Join(rootsTimeKey(rec), rec.Root)); err != nil {
 		return err
 	}
 	rec.SupersededAt = t
 	if err := k.Roots.Set(ctx, rec.Root, rec); err != nil {
 		return err
 	}
-	return k.RootsByTime.Set(ctx, collections.Join(windowStart(rec), rec.Root))
+	return k.RootsByTime.Set(ctx, collections.Join(rootsTimeKey(rec), rec.Root))
 }
 
 // putRoot stores a record (and, when latest, makes it the newest anchor).
@@ -88,7 +99,7 @@ func (k Keeper) putRoot(ctx context.Context, rec types.RootRecord, latest bool) 
 	if err := k.Roots.Set(ctx, rec.Root, rec); err != nil {
 		return err
 	}
-	if err := k.RootsByTime.Set(ctx, collections.Join(windowStart(rec), rec.Root)); err != nil {
+	if err := k.RootsByTime.Set(ctx, collections.Join(rootsTimeKey(rec), rec.Root)); err != nil {
 		return err
 	}
 	if latest {

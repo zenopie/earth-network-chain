@@ -23,14 +23,17 @@ import (
 // same cached proofs, on every run.
 
 // PlanSpend is a note being spent: its owner's ask (optional; defaults to
-// DetASK(NK)) and nk, its opening and position.
+// DetASK(NK)), nk, rivk (optional; defaults to DetRIVK(NK)), diversifier
+// (defaults to zero 11B), opening and position.
 type PlanSpend struct {
-	ASK      gfr.Element
-	NK       fr.Element
-	Denom    string
-	Value    uint64
-	Rho, Rcm fr.Element
-	Position uint64
+	ASK         gfr.Element
+	NK          fr.Element
+	RIVK        fr.Element
+	Diversifier [privacy.DiversifierBytes]byte
+	Denom       string
+	Value       uint64
+	Rho, Rcm    fr.Element
+	Position    uint64
 }
 
 func (s PlanSpend) ask() gfr.Element {
@@ -38,6 +41,13 @@ func (s PlanSpend) ask() gfr.Element {
 		return s.ASK
 	}
 	return DetASK(s.NK)
+}
+
+func (s PlanSpend) rivk() fr.Element {
+	if !s.RIVK.IsZero() {
+		return s.RIVK
+	}
+	return DetRIVK(s.NK)
 }
 
 // PlanOutput is an action's output note: asset, value and pc (value 0 is a
@@ -175,9 +185,11 @@ func (p *Plan) Prove(b *types.Bundle, sighash fr.Element, prove ProveFunc) error
 		}
 		pub := ob.PublicInputs(j, sighash)
 		akx, aky := orchard.XY(orchard.SpendAuthKey(s.ask()))
+		gdX, gdY := privacy.XY(privacy.DiversifyBase(s.Diversifier))
 		toml := ActionToml(ActionInputs{
 			AkX: akx, AkY: aky, Alpha: p.Alpha(j),
-			NK: s.NK, SAsset: privacy.AssetID(s.Denom), SValue: s.Value, SRho: s.Rho, SRcm: s.Rcm,
+			NK: s.NK, RIVK: s.rivk(), SGdX: gdX, SGdY: gdY,
+			SAsset: privacy.AssetID(s.Denom), SValue: s.Value, SRho: s.Rho, SRcm: s.Rcm,
 			SPos: uint32(s.Position), SPath: path[:], OAsset: privacy.AssetID(out.Denom), OValue: out.Value,
 			OPC: out.PC, Rcv: p.Rcv(j),
 		}, pub)

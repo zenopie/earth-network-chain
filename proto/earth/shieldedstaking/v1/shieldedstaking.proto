@@ -441,9 +441,9 @@ message VoteTally {
   ];
 }
 
-// VintageSupply is the derth of one stake vintage at one validator: S_{v,m}.
-// A validator's derth_supply is the sum over its stored vintages (all live
-// once the month's retirement sweep has run).
+// VintageSupply is the raw derth of one stake vintage at one validator: S_{v,m}.
+// A validator's derth_supply is sum(S_{v,m} * (book_scale / scale_m)) over its
+// stored vintages (all live once the month's retirement sweep has run).
 message VintageSupply {
   string validator = 1;
   // vintage is the month (YYYYMM, UTC) the stake was last checked in.
@@ -467,8 +467,8 @@ message VintageSupply {
 message RetiredVintage {
   string validator = 1;
   uint32 vintage = 2;
-  // supply is the derth that retired; value its ERTH value then,
-  // floor(supply x B_v / S_v).
+  // supply is the raw derth that retired; value its ERTH value then,
+  // floor(supply x factor x B_v / S_v) where factor = book_scale / scale_m.
   string supply = 3 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",

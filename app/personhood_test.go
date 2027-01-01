@@ -605,7 +605,7 @@ func hasCommitment(r *abci.ExecTxResult, cm fr.Element) bool {
 
 // requireReferral checks the referral note a registration minted: the
 // register event names the handle, its amount and position; the mint event at
-// that position carries the handle owner's owner_pk and the opening
+// that position carries the handle owner's diversified address and the opening
 // privacy.ReferralOpening derives; and its commitment is in the tree.
 func requireReferral(t *testing.T, r *abci.ExecTxResult, regEv map[string]string, handle string, reg personhoodtest.Registration) {
 	t.Helper()
@@ -629,7 +629,9 @@ func requireReferral(t *testing.T, r *abci.ExecTxResult, regEv map[string]string
 	}
 	require.NotNil(t, mint, "the referral note's mint event")
 	require.Equal(t, "", mint["ciphertext"])
-	require.Equal(t, fmt.Sprintf("%x", privacy.FieldBytes(shieldedtest.TestOwnerPK(personhoodtest.WalletNK(reg.Referrer)))), mint["owner_pk"])
+	refAddr := personhoodtest.ShieldedAddress(reg.Referrer)
+	require.Equal(t, fmt.Sprintf("%x", refAddr.Diversifier[:]), mint["diversifier"])
+	require.Equal(t, fmt.Sprintf("%x", refAddr.PkD[:]), mint["pk_d"])
 	require.Equal(t, fmt.Sprintf("%x", privacy.FieldBytes(note.Rho)), mint["rho"])
 	require.Equal(t, fmt.Sprintf("%x", privacy.FieldBytes(note.Rcm)), mint["rcm"])
 	require.True(t, hasCommitment(r, privacy.CM(privacy.AssetID("uerth"), note.Value, note.PC())), "the referral note to the handle's owner")

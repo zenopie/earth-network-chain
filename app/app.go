@@ -50,6 +50,7 @@ import (
 	icahostkeeper "github.com/cosmos/ibc-go/v10/modules/apps/27-interchain-accounts/host/keeper"
 	ibctransferkeeper "github.com/cosmos/ibc-go/v10/modules/apps/transfer/keeper"
 	ibckeeper "github.com/cosmos/ibc-go/v10/modules/core/keeper"
+	packetforwardkeeper "github.com/cosmos/ibc-apps/middleware/packet-forward-middleware/v10/packetforward/keeper"
 
 	"github.com/earth-network/earth/openapi"
 	allocationmodulekeeper "github.com/earth-network/earth/x/allocation/keeper"
@@ -114,6 +115,7 @@ type App struct {
 	ICAControllerKeeper icacontrollerkeeper.Keeper
 	ICAHostKeeper       icahostkeeper.Keeper
 	TransferKeeper      ibctransferkeeper.Keeper
+	PacketForwardKeeper *packetforwardkeeper.Keeper
 
 	// CosmWasm. WasmNodeConfig is node-local (app.toml), not consensus, but the
 	// ante handler needs the simulation gas limit out of it, so it is kept

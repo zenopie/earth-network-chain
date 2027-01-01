@@ -74,13 +74,16 @@ func (m Membership) Witness() (string, []fr.Element) {
 
 // Note is a note's opening.
 type Note struct {
-	NK       fr.Element
-	Denom    string
-	Value    uint64
-	Rho, Rcm fr.Element
+	NK          fr.Element
+	Diversifier [privacy.DiversifierBytes]byte
+	Denom       string
+	Value       uint64
+	Rho, Rcm    fr.Element
 }
 
-func (n Note) PC() fr.Element { return privacy.PC(shieldedtest.TestOwnerPK(n.NK), n.Rho, n.Rcm) }
+func (n Note) PC() fr.Element {
+	return privacy.PC(shieldedtest.TestDPK(n.NK, n.Diversifier), n.Rho, n.Rcm)
+}
 func (n Note) CM() fr.Element { return privacy.CM(privacy.AssetID(n.Denom), n.Value, n.PC()) }
 
 // Move is one move proof's witness and public inputs (circuits/move): the

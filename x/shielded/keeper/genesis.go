@@ -24,11 +24,12 @@ func (k Keeper) InitGenesis(ctx context.Context, gs types.GenesisState) error {
 	if err := k.Params.Set(ctx, gs.Params); err != nil {
 		return err
 	}
-	// Ensure the pool, wasm_vault and wasm_private_caller module accounts exist,
-	// with their permissions, before anything reads or pays them.
+	// Ensure the pool, wasm_vault, wasm_private_caller, and shielded_ibc module
+	// accounts exist, with their permissions, before anything reads or pays them.
 	k.authKeeper.GetModuleAccount(ctx, types.ModuleName)
 	k.authKeeper.GetModuleAccount(ctx, types.WasmVaultModuleName)
 	k.authKeeper.GetModuleAccount(ctx, types.WasmPrivateCallerModuleName)
+	k.authKeeper.GetModuleAccount(ctx, types.ShieldedIBCModuleName)
 
 	for _, a := range gs.Assets {
 		id, err := k.RegisterAsset(ctx, a.Denom)
@@ -130,13 +131,24 @@ func (k Keeper) InitGenesis(ctx context.Context, gs types.GenesisState) error {
 			return err
 		}
 	}
+	for _, r := range gs.PendingIbcRefunds {
+		if r.Amount.IsNil() || !r.Amount.IsPositive() {
+			return fmt.Errorf("pending IBC refund (%s, %s, %d) amount must be positive", r.Port, r.Channel, r.Sequence)
+		}
+		if err := k.SetPendingIBCRefund(ctx, r); err != nil {
+			return err
+		}
+	}
 	return k.AssertInvariants(ctx)
 }
 
 // ExportGenesis exports the pool.
 func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) {
 	var err error
-	gs := types.GenesisState{VaultBalances: []types.ContractVaultBalance{}}
+	gs := types.GenesisState{
+		VaultBalances:     []types.ContractVaultBalance{},
+		PendingIbcRefunds: []types.PendingIBCRefund{},
+	}
 	if gs.Params, err = k.Params.Get(ctx); err != nil {
 		return nil, err
 	}
@@ -202,6 +214,12 @@ func (k Keeper) ExportGenesis(ctx context.Context) (*types.GenesisState, error) 
 			Denom:    key.K2(),
 			Amount:   val,
 		})
+		return false, nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := k.PendingIBCRefunds.Walk(ctx, nil, func(_ collections.Triple[string, string, uint64], val types.PendingIBCRefund) (bool, error) {
+		gs.PendingIbcRefunds = append(gs.PendingIbcRefunds, val)
 		return false, nil
 	}); err != nil {
 		return nil, err

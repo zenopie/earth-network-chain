@@ -99,8 +99,8 @@ func (k Keeper) addVoteTotals(ctx context.Context, p types.GroundworksVote, sign
 }
 
 // validatorOptionWeights is v's Groundworks voter: trunc(rate_v x sum over
-// v's live vintages m of T[v][m][o] / 100) per option, nothing when its
-// totals are stale (a reset since).
+// v's live vintages m of T[v][m][o] x (book_scale / scale_m) / 100) per option,
+// nothing when its totals are stale (a reset since).
 //
 // Deliberately not gated on v's status (audit C-8, decided: keep). Votes are
 // private stake whose holders chose where Groundworks money goes; they

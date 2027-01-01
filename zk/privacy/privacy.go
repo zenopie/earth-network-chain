@@ -63,6 +63,15 @@ var (
 	// TagReferral: the opening of the referral note the chain mints to a
 	// referrer handle's address (see ReferralOpening).
 	TagReferral = tag("earth.referral")
+
+	// Orchard-style diversified shielded addresses & Grumpkin signing.
+	TagIVK    = tag("earth.ivk")
+	TagDiv    = tag("earth.div")
+	TagDPK    = tag("earth.dpk")
+	TagStakeG = tag("earth.stake.g")
+	TagMsig   = tag("earth.msig")
+	TagSpendG = tag("earth.spend.g")
+	TagMsgG   = tag("earth.msg.g")
 )
 
 func tag(s string) fr.Element {
@@ -86,7 +95,40 @@ func IDC(idSecret fr.Element) fr.Element { return H(TagID, idSecret) }
 
 // OwnerPK is H(TAG_OWNER, ak_x, ak_y, nk), binding both the spend
 // authorization public key ak = ask * G_SPEND and the nullifier key nk.
+// Used directly by owner-locked stake/vote circuits and as input to DeriveIVK.
 func OwnerPK(akX, akY, nk fr.Element) fr.Element { return H(TagOwner, akX, akY, nk) }
+
+// DeriveIVK is H(TAG_IVK, owner_pk, rivk), the scalar incoming viewing key
+// shared by the action circuit and wallet scanning (privacy_core::derive_ivk).
+func DeriveIVK(ownerPK, rivk fr.Element) fr.Element { return H(TagIVK, ownerPK, rivk) }
+
+// DeriveNonZeroIVK derives ivk = DeriveIVK(ownerPK, rivk), incrementing rivk
+// by 1 in the 2^-254 event that ivk == 0.
+func DeriveNonZeroIVK(ownerPK, rivk fr.Element) (ivk, finalRivk fr.Element) {
+	one := U64(1)
+	finalRivk = rivk
+	for {
+		ivk = DeriveIVK(ownerPK, finalRivk)
+		if !ivk.IsZero() {
+			return ivk, finalRivk
+		}
+		finalRivk.Add(&finalRivk, &one)
+	}
+}
+
+// DiversifierField lifts an 11-byte big-endian diversifier into BN254 Fr
+// (0 <= d < 2^88 < r).
+func DiversifierField(d [DiversifierBytes]byte) fr.Element {
+	var e fr.Element
+	e.SetBigInt(new(big.Int).SetBytes(d[:]))
+	return e
+}
+
+// DiversifiedOwnerPK is H(TAG_DPK, gd_x, gd_y, pkd_x, pkd_y), the diversified
+// owner commitment placed in pool note pcs (privacy_core::diversified_owner_pk).
+func DiversifiedOwnerPK(gdX, gdY, pkdX, pkdY fr.Element) fr.Element {
+	return H(TagDPK, gdX, gdY, pkdX, pkdY)
+}
 
 // IdentityLeaf is H(TAG_LEAF, idc, dsc_key, country, activated_at,
 // predecessor_at), computed by the chain. country is CountryField of the
@@ -117,8 +159,9 @@ func ScopeNullifier(idSecret, scope fr.Element) fr.Element { return H(TagSN, idS
 // idc_new (circuits/move proves a move along it).
 func SuccessionLeaf(idcOld, idcNew fr.Element) fr.Element { return H(TagSucc, idcOld, idcNew) }
 
-// PC is the hidden-owner commitment H(TAG_PC, owner_pk, rho, rcm).
-func PC(ownerPK, rho, rcm fr.Element) fr.Element { return H(TagPC, ownerPK, rho, rcm) }
+// PC is the hidden-owner commitment H(TAG_PC, dpk, rho, rcm) for a pool note's
+// diversified public key dpk = DiversifiedOwnerPK(g_d, pk_d).
+func PC(dpk, rho, rcm fr.Element) fr.Element { return H(TagPC, dpk, rho, rcm) }
 
 // StakePC is a stake note's hidden owner: H(TAG_SPC, owner_pk, rho, rcm).
 // Stake notes are owner-locked: circuits/stake outputs only stake pcs of the
@@ -329,9 +372,9 @@ func AffiliateField(handle string) fr.Element {
 }
 
 // ReferralOpening is the (rho, rcm) of the referral note a registration mints
-// to its referrer handle's owner_pk, derived by the chain from the
-// registration's passport nullifier and the leaf index it was given (unique
-// per registration, so per note):
+// to its referrer handle's diversified address (d, pk_d), derived by the chain
+// from the registration's passport nullifier and the leaf index it was given
+// (unique per registration, so per note):
 //
 //	rho = H(TAG_REFERRAL, nullifier, leaf_index, 0)
 //	rcm = H(TAG_REFERRAL, nullifier, leaf_index, 1)

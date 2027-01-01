@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math/bits"
 	"sort"
+	"strings"
 
 	"cosmossdk.io/core/address"
 	errorsmod "cosmossdk.io/errors"
@@ -159,11 +160,13 @@ var (
 	_ PrivateMsg  = (*MsgSend)(nil)
 	_ UnshieldMsg = (*MsgSend)(nil)
 	_ PrivateMsg  = (*MsgExecuteContractPrivate)(nil)
+	_ PrivateMsg  = (*MsgSendIBC)(nil)
 
 	_ sdk.HasValidateBasic = (*MsgSend)(nil)
 	_ sdk.HasValidateBasic = (*MsgShield)(nil)
 	_ sdk.HasValidateBasic = (*MsgRegisterAsset)(nil)
 	_ sdk.HasValidateBasic = (*MsgExecuteContractPrivate)(nil)
+	_ sdk.HasValidateBasic = (*MsgSendIBC)(nil)
 )
 
 // PrivateBundles implements PrivateMsg.
@@ -338,6 +341,73 @@ func (m *MsgExecuteContractPrivate) ValidateBasic() error {
 		}
 	} else if len(m.RefundPc) != 0 || len(m.RefundCiphertext) != 0 {
 		return errorsmod.Wrap(ErrInvalidVaultAction, "refund_pc and refund_ciphertext must be empty when no funds are released")
+	}
+	return nil
+}
+
+// PrivateBundles implements PrivateMsg.
+func (m *MsgSendIBC) PrivateBundles() []*Bundle { return []*Bundle{&m.Bundle} }
+
+// PrivateFee implements PrivateMsg.
+func (m *MsgSendIBC) PrivateFee() uint64 { return m.Fee }
+
+// SighashFields implements PrivateMsg: binds source_port, source_channel,
+// receiver, timeout fields, memo, fee, refund_pc, and refund_ciphertext so no
+// relayer can alter any IBC routing, timeout, or shielded refund parameter.
+func (m *MsgSendIBC) SighashFields(_ address.Codec) ([]fr.Element, error) {
+	return []fr.Element{
+		privacy.Bytes([]byte(m.SourcePort)),
+		privacy.Bytes([]byte(m.SourceChannel)),
+		privacy.Bytes([]byte(m.Receiver)),
+		privacy.U64(m.TimeoutRevisionNumber),
+		privacy.U64(m.TimeoutRevisionHeight),
+		privacy.U64(m.TimeoutTimestamp),
+		privacy.Bytes([]byte(m.Memo)),
+		privacy.U64(m.Fee),
+		privacy.Bytes(m.RefundPc),
+		privacy.Bytes(m.RefundCiphertext),
+	}, nil
+}
+
+// ValidateBasic checks MsgSendIBC shape, timeout, single-denom release, and
+// shielded refund fields before any state is read.
+func (m *MsgSendIBC) ValidateBasic() error {
+	if err := ValidateBundles(m); err != nil {
+		return err
+	}
+	if m.Fee == 0 {
+		return errorsmod.Wrap(ErrReleaseMap, "a private IBC send pays a positive fee")
+	}
+	if m.SourcePort == "" || len(m.SourcePort) > 128 {
+		return errorsmod.Wrap(ErrInvalidIBCAction, "source_port must be 1..128 bytes")
+	}
+	if m.SourceChannel == "" || len(m.SourceChannel) > 128 {
+		return errorsmod.Wrap(ErrInvalidIBCAction, "source_channel must be 1..128 bytes")
+	}
+	if strings.TrimSpace(m.Receiver) == "" || len(m.Receiver) > 2048 {
+		return errorsmod.Wrap(ErrInvalidIBCAction, "receiver must be 1..2048 non-whitespace bytes")
+	}
+	if m.TimeoutRevisionHeight == 0 && m.TimeoutTimestamp == 0 {
+		return errorsmod.Wrap(ErrInvalidIBCAction, "either timeout_revision_height or timeout_timestamp must be set")
+	}
+	if m.TimeoutRevisionHeight == 0 && m.TimeoutRevisionNumber != 0 {
+		return errorsmod.Wrap(ErrInvalidIBCAction, "timeout_revision_number must be 0 when timeout_revision_height is 0")
+	}
+	if len(m.Memo) > MaxPrivateIBCMemoBytes {
+		return errorsmod.Wrapf(ErrInvalidIBCAction, "memo exceeds %d bytes", MaxPrivateIBCMemoBytes)
+	}
+	rem, err := Remainders(m)
+	if err != nil {
+		return err
+	}
+	if len(rem) != 1 {
+		return errorsmod.Wrapf(ErrInvalidIBCAction, "a private IBC send must release exactly one denom beyond the fee, got %d", len(rem))
+	}
+	if _, err := privacy.FieldFromBytes(m.RefundPc); err != nil {
+		return errorsmod.Wrapf(ErrInvalidNote, "refund_pc: %v", err)
+	}
+	if err := CheckBlindCiphertext("refund_ciphertext", m.RefundCiphertext); err != nil {
+		return errorsmod.Wrap(ErrInvalidNote, err.Error())
 	}
 	return nil
 }

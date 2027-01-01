@@ -1,10 +1,19 @@
 # Changelog
 
-Operator-facing release notes for **earth** (`earth-3`).
+Operator-facing release notes for **earth** (`earth-4`).
 
 This project follows [semantic versioning](https://semver.org). For a chain that
 means **any consensus-affecting change is breaking**, because nodes running
 different versions cannot agree.
+
+## [earth-4] — Diversified Shielded Addresses, ZIP-302 512B Memos, and Native Shielded IBC
+
+Fresh-start genesis for **`earth-4`** (Cosmos SDK v0.53, CosmWasm, IBC v10 + PFM v10.6.0, Barretenberg UltraHonk v5.0.0):
+
+- **Orchard-style diversified shielded addresses (`erthz1…` v2) & strictly read-only viewing keys**: single-curve Grumpkin `(d(11), pk_d(32), auth_d(32))` (76B / 134 chars), ZIP-212 `rseed` derivation, O(1) trial decryption via `ivk`, strictly read-only viewing keys (`erthfvk1` 129B, `erthivk1` 97B, `erthovk1` 33B — watch-only address derivation without spend or message-signing authority), 112B `out_ciphertext` outgoing address recovery, 143B payment disclosures (`erthpay1`), on-chain `Handle.auth_d` binding, and `earth.sign.v2` off-chain Grumpkin Schnorr signatures under `G_MSG` + `auth_d` bound to `chain_id` + `origin`.
+- **Standard Zcash ZIP-302 512-byte encrypted memos**: bundle note ciphertexts (`earth.note.v2`, 676B) and value-blind note ciphertexts (`earth.blind.v2`, 636B).
+- **Native Bidirectional Shielded IBC + PFM**: inbound `{"earth_shield": ...}` ICS-20 middleware (IBC v1 & v2) with anonymous `shielded_ibc` receiver, zero-signer `MsgSendIBC` with automatic shielded timeout/error-ack refunds, and Packet Forward Middleware (`v10.6.0`).
+- **Clean genesis**: cleared legacy `earth-4` upgrade handlers and migration code.
 
 ## [v3.1.0] — Structured Allocation Option Titles (`earth-4` upgrade)
 

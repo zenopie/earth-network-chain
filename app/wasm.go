@@ -112,6 +112,9 @@ func wasmAcceptedQueries() wasmkeeper.AcceptedQueries {
 		"/earth.shielded.v1.Query/VaultBalances": func() proto.Message {
 			return &shieldedmoduletypes.QueryVaultBalancesResponse{}
 		},
+		"/earth.shielded.v1.Query/ShieldedIBC": func() proto.Message {
+			return &shieldedmoduletypes.QueryShieldedIBCResponse{}
+		},
 
 		// x/shieldedstaking — the epoch and one validator's live rate and
 		// derth supply (what a derth note is worth), keyed lookups both.

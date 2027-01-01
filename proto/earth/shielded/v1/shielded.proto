@@ -32,16 +32,16 @@ message Action {
   bytes proof = 6;
   // rk is the re-randomized spend authorization key on Grumpkin, x || y,
   // 64 bytes (never infinity): rk = ak + alpha * G_SPEND. Bound by the
-  // sighash and proven in-circuit against the spent note's owner_pk.
+  // sighash and proven in-circuit against the spent note's diversified key.
   bytes rk = 7;
   // spend_auth_sig is the Grumpkin Schnorr signature over the msg's sighash
   // under rk (Rn.x || Rn.y || s, 96 bytes), proving spend authority (ask)
   // without exposing ask to viewing-key holders.
   bytes spend_auth_sig = 8;
-  // out_ciphertext is the 80-byte ChaCha20-Poly1305 outgoing viewing
-  // ciphertext encrypting (recipient_ek_pub || esk) under the sender's ovk
-  // (random 80 bytes for dummy outputs), emitted for OVK/FVK recovery and
-  // bound by the sighash.
+  // out_ciphertext is the 112-byte ChaCha20-Poly1305 outgoing viewing
+  // ciphertext encrypting (recipient_pk_d || recipient_auth_d || esk) under the
+  // sender's ovk (random 112 bytes for dummy outputs), emitted for OVK/FVK
+  // recovery and bound by the sighash.
   bytes out_ciphertext = 9;
 }
 
@@ -120,4 +120,22 @@ message ContractVaultBalance {
     (gogoproto.nullable) = false,
     (amino.dont_omitempty) = true
   ];
+}
+
+// PendingIBCRefund records an in-flight MsgSendIBC transfer so an IBC timeout
+// or error acknowledgement automatically mints the refunded coin straight back
+// into the shielded pool for refund_pc / refund_ciphertext.
+message PendingIBCRefund {
+  string port = 1;
+  string channel = 2;
+  uint64 sequence = 3;
+  string denom = 4;
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false,
+    (amino.dont_omitempty) = true
+  ];
+  bytes refund_pc = 6;
+  bytes refund_ciphertext = 7;
 }

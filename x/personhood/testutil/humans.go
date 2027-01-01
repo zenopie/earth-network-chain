@@ -90,11 +90,9 @@ func (r Registration) AnmlNote() Note { return r.note("anml", "uanml", 1_000_000
 func (r Registration) ErthPC() fr.Element { return r.note("erth", "uerth", 0).PC() }
 
 // ShieldedAddress is a human's wallet address (its handle resolves to it):
-// the wallet's owner key and a fixed stand-in encryption key.
+// a diversified address under the wallet's ivk.
 func ShieldedAddress(human string) privacy.ShieldedAddress {
-	a := privacy.ShieldedAddress{OwnerPK: shieldedtest.TestOwnerPK(WalletNK(human))}
-	copy(a.EKPub[:], privacy.FieldBytes(Det("ek/"+human, 0)))
-	return a
+	return shieldedtest.TestAddress(WalletNK(human), [privacy.DiversifierBytes]byte{})
 }
 
 // ReferralNote is the referrer's half of r's reward as the chain mints it:

@@ -32,8 +32,15 @@ func TestTagsMatchNoir(t *testing.T) {
 		"asset":  {TagAsset.Text(16), "65617274682e6173736574"},
 		"signal": {TagSignal.Text(16), "65617274682e7369676e616c"},
 		"bytes":  {TagBytes.Text(16), "65617274682e6279746573"},
-		"scope":  {TagScope.Text(16), "65617274682e73636f7065"},
-		"succ":   {TagSucc.Text(16), "65617274682e73756363"},
+		"scope":   {TagScope.Text(16), "65617274682e73636f7065"},
+		"succ":    {TagSucc.Text(16), "65617274682e73756363"},
+		"ivk":     {TagIVK.Text(16), "65617274682e69766b"},
+		"div":     {TagDiv.Text(16), "65617274682e646976"},
+		"dpk":     {TagDPK.Text(16), "65617274682e64706b"},
+		"stake.g": {TagStakeG.Text(16), "65617274682e7374616b652e67"},
+		"msig":    {TagMsig.Text(16), "65617274682e6d736967"},
+		"spend.g": {TagSpendG.Text(16), "65617274682e7370656e642e67"},
+		"msg.g":   {TagMsgG.Text(16), "65617274682e6d73672e67"},
 	} {
 		if c.got != c.want {
 			t.Errorf("tag %s = %s, want %s", name, c.got, c.want)
@@ -56,7 +63,12 @@ func TestAssetIDDistinct(t *testing.T) {
 
 func TestTagsDistinct(t *testing.T) {
 	seen := map[string]bool{}
-	for _, tg := range []fr.Element{TagID, TagOwner, TagLeaf, TagSN, TagPC, TagCM, TagNF, TagVote, TagReg, TagAsset, TagSignal, TagBytes, TagScope} {
+	for _, tg := range []fr.Element{
+		TagID, TagOwner, TagLeaf, TagSN, TagPC, TagCM, TagNF, TagVote, TagReg, TagAsset,
+		TagStake, TagSPC, TagSNF, TagOTag, TagGW, TagSNFL, TagVNF, TagVPad, TagSLabel, TagDebtL, TagSucc,
+		TagSignal, TagBytes, TagScope, TagAffiliate, TagReferral,
+		TagIVK, TagDiv, TagDPK, TagStakeG, TagMsig, TagSpendG, TagMsgG,
+	} {
 		k := tg.Text(16)
 		if seen[k] {
 			t.Fatalf("duplicate tag %s", k)

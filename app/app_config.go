@@ -68,6 +68,7 @@ import (
 	icatypes "github.com/cosmos/ibc-go/v10/modules/apps/27-interchain-accounts/types"
 	ibctransfertypes "github.com/cosmos/ibc-go/v10/modules/apps/transfer/types"
 	ibcexported "github.com/cosmos/ibc-go/v10/modules/core/exported"
+	packetforwardtypes "github.com/cosmos/ibc-apps/middleware/packet-forward-middleware/v10/packetforward/types"
 	_ "github.com/earth-network/earth/x/allocation/module"
 	allocationmoduletypes "github.com/earth-network/earth/x/allocation/types"
 	_ "github.com/earth-network/earth/x/assembly/module"
@@ -150,6 +151,12 @@ var (
 		// wasm_private_caller is the deterministic, unspendable anonymous
 		// sender passed as info.sender during MsgExecuteContractPrivate.
 		{Account: shieldedmoduletypes.WasmPrivateCallerModuleName},
+		// shielded_ibc is the transient anonymous module account for Shielded
+		// IBC (MsgSendIBC outbound sender and optional zero-leakage inbound
+		// receiver for earth_shield memos). Deliberately NOT in blockAccAddrs
+		// so ibctransfer can deliver incoming receives and refunds to it;
+		// guarded by x/shielded's SendRestriction so its balance is always 0.
+		{Account: shieldedmoduletypes.ShieldedIBCModuleName},
 	}
 
 	// Blocked account addresses — MsgSend and MsgMultiSend refuse them as a
@@ -307,6 +314,7 @@ var (
 						// ibc modules
 						ibcexported.ModuleName,
 						ibctransfertypes.ModuleName,
+						packetforwardtypes.ModuleName,
 						icatypes.ModuleName,
 						// chain modules
 						earthmoduletypes.ModuleName,

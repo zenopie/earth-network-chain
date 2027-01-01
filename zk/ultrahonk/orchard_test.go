@@ -227,7 +227,7 @@ func BenchmarkOrchardBundle(b *testing.B) {
 			v := verifier(vk)
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				sighash := orchard.Sighash("/earth.orchard.fixture", "earth-3",
+				sighash := orchard.Sighash("/earth.orchard.fixture", "earth-4",
 					orchard.TxFields{Memo: "orchard fixture", TimeoutHeight: 1_000_000, GasLimit: 3_000_000}, []*orchard.Bundle{bun})
 				if err := bun.Verify(sighash, orchard.CanonicalBase, v); err != nil {
 					b.Fatal(err)

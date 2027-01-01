@@ -164,7 +164,7 @@ func (k Keeper) checkReleaseMap(ctx context.Context, msg types.PrivateMsg) error
 
 // VerifyPrivateMsg verifies, under the msg's one sighash, each bundle's
 // binding signature (cheap: the value balance) and then every action proof
-// of every bundle. In a block (and simulate) the proofs run in parallel and
+// of every bundle. In a block the proofs run in parallel and
 // the first failure in bundle and action order is reported, whatever
 // finished first. In CheckTx they run one at a time and the first failure
 // stops the rest: a mempool tx is free (a tx failing CheckTx pays nothing),

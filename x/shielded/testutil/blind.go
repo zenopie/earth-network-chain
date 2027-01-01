@@ -7,7 +7,7 @@ import (
 	"github.com/earth-network/earth/zk/privacy"
 )
 
-// NoteCT is a stand-in v1 note ciphertext for a bundle output (the chain
+// NoteCT is a stand-in note v2 ciphertext for a bundle output (the chain
 // only checks its length): types.NoteCiphertextBytes deterministic bytes.
 func NoteCT(label string) []byte { return padCT("note-ct/"+label, types.NoteCiphertextBytes) }
 

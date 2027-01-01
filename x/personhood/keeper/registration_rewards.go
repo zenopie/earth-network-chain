@@ -23,11 +23,11 @@ type rewardNote struct {
 }
 
 // referralNote is the referrer's share: a note the chain makes to the
-// referrer handle's registered owner_pk with an opening it derives
+// referrer handle's registered diversified address with an opening it derives
 // (privacy.ReferralOpening), so the registrant names the handle and nothing
 // else about where the note goes.
 type referralNote struct {
-	ownerPK  fr.Element
+	addr     privacy.ShieldedAddress
 	rho, rcm fr.Element
 }
 
@@ -41,16 +41,16 @@ func (k Keeper) referralNoteFor(ctx context.Context, handle string, nullifier []
 	if err != nil || !live {
 		return nil, err
 	}
-	ownerPK, err := privacy.FieldFromBytes(rec.OwnerPk)
+	addr, err := rec.Address()
 	if err != nil {
-		return nil, errorsmod.Wrapf(types.ErrNoReferrer, "affiliate_handle %q: owner_pk: %v", handle, err)
+		return nil, errorsmod.Wrapf(types.ErrNoReferrer, "affiliate_handle %q: %v", handle, err)
 	}
 	nf, err := privacy.FieldFromBytes(nullifier)
 	if err != nil {
 		return nil, err
 	}
 	rho, rcm := privacy.ReferralOpening(nf, leafIndex)
-	return &referralNote{ownerPK: ownerPK, rho: rho, rcm: rcm}, nil
+	return &referralNote{addr: addr, rho: rho, rcm: rcm}, nil
 }
 
 // registrationPayout is what payRegistrationReward minted.
@@ -110,7 +110,7 @@ func (k Keeper) payRegistrationReward(ctx context.Context, registrant rewardNote
 	}
 	out.registrant = registrantAmt
 	if referrer != nil && referrerAmt.IsPositive() {
-		pos, _, err := k.shieldedKeeper.MintOpenNote(ctx, types.ModuleName, sdk.NewCoin(denom, referrerAmt), referrer.ownerPK, referrer.rho, referrer.rcm)
+		pos, _, err := k.shieldedKeeper.MintOpenNote(ctx, types.ModuleName, sdk.NewCoin(denom, referrerAmt), referrer.addr, referrer.rho, referrer.rcm)
 		if err != nil {
 			return out, err
 		}

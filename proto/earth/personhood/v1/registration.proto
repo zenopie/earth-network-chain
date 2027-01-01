@@ -165,12 +165,14 @@ message CaretakerVote {
 // explicit release frees it at once.
 message Handle {
   string handle = 1;
-  // owner_pk (32 bytes, canonical BN254 scalar) and ek_pub (32 bytes,
-  // X25519): the shielded address (zk/privacy.ShieldedAddress).
-  bytes owner_pk = 2;
-  bytes ek_pub = 3;
+  // diversifier (11 bytes), pk_d (32 bytes, compressed Grumpkin point), and
+  // auth_d (32 bytes, compressed Grumpkin point): the diversified shielded
+  // address (zk/privacy.ShieldedAddress).
+  bytes diversifier = 2;
+  bytes pk_d = 3;
   bytes nullifier = 4;
   int64 expires_at = 5;
+  bytes auth_d = 6;
 }
 
 // UsedRegistrationBinding is a registration binding (the proof's address

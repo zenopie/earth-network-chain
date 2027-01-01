@@ -234,12 +234,12 @@ type MsgShield struct {
 	// amount of a registered denom, at most 2^63 - 1 (MaxNoteValue: what
 	// every wallet holds).
 	Amount types.Coin `protobuf:"bytes,2,opt,name=amount,proto3" json:"amount"`
-	// pc = H(TAG_PC, owner_pk, rho, rcm), 32 bytes.
+	// pc = H(TAG_PC, dpk, rho, rcm), 32 bytes.
 	Pc []byte `protobuf:"bytes,3,opt,name=pc,proto3" json:"pc,omitempty"`
 	// ciphertext is the note's amount-blind v2 ciphertext (zk/privacy
-	// EncryptBlindNote: rho, rcm, memo to the owner's ek_pub), exactly 177
-	// bytes. Required: every note the chain mints to a hidden owner carries
-	// one, so a wallet finds every note by trial decryption alone.
+	// EncryptBlindNote: d, rho, rseed, 512B memo), exactly 636 bytes. Required:
+	// every note the chain mints to a hidden owner carries one, so a wallet finds
+	// every note by trial decryption alone.
 	Ciphertext []byte `protobuf:"bytes,4,opt,name=ciphertext,proto3" json:"ciphertext,omitempty"`
 }
 
@@ -507,7 +507,7 @@ type MsgExecuteContractPrivate struct {
 	WasmGasLimit uint64 `protobuf:"varint,4,opt,name=wasm_gas_limit,json=wasmGasLimit,proto3" json:"wasm_gas_limit,omitempty"`
 	// fee is the uerth the bundle pays to fee_collector; must equal the tx fee.
 	Fee uint64 `protobuf:"varint,5,opt,name=fee,proto3" json:"fee,omitempty"`
-	// refund_pc (32-byte BN254 field element) and refund_ciphertext (177-byte
+	// refund_pc (32-byte BN254 field element) and refund_ciphertext (636-byte
 	// amount-blind v2 ciphertext) receive an automatic shielded refund if
 	// execution reverts in FinalizeBlock. Required when the bundle releases any
 	// balance beyond fee; must be empty otherwise.
@@ -668,6 +668,210 @@ func (m *MsgExecuteContractPrivateResponse) GetRefundPositions() []uint64 {
 	return nil
 }
 
+// MsgSendIBC spends shielded notes through one bundle to transfer a single
+// released coin over ICS-20 IBC from the anonymous shielded_ibc module account,
+// never exposing any transparent user address. Unsigned (x/tx CustomGetSigner
+// returns empty), pays uerth fee out of the bundle, and records (source_port,
+// source_channel, sequence) -> (refund_pc, refund_ciphertext) so any IBC timeout
+// or error acknowledgement automatically refunds the coins straight back into
+// the shielded pool as fresh shielded note(s).
+//
+// sighash = zk/orchard.Sighash("/earth.shielded.v1.MsgSendIBC", chain_id,
+// tx fields, [bundle], Bytes(source_port), Bytes(source_channel),
+// Bytes(receiver), U64(timeout_revision_number), U64(timeout_revision_height),
+// U64(timeout_timestamp), Bytes(memo), U64(fee), Bytes(refund_pc),
+// Bytes(refund_ciphertext)).
+type MsgSendIBC struct {
+	Bundle Bundle `protobuf:"bytes,1,opt,name=bundle,proto3" json:"bundle"`
+	// source_port is the ICS-20 source port ("transfer").
+	SourcePort string `protobuf:"bytes,2,opt,name=source_port,json=sourcePort,proto3" json:"source_port,omitempty"`
+	// source_channel is the open ICS-20 channel id on Earth (e.g. "channel-0").
+	SourceChannel string `protobuf:"bytes,3,opt,name=source_channel,json=sourceChannel,proto3" json:"source_channel,omitempty"`
+	// receiver is the counterparty chain recipient address.
+	Receiver string `protobuf:"bytes,4,opt,name=receiver,proto3" json:"receiver,omitempty"`
+	// timeout_revision_number and timeout_revision_height specify the IBC client
+	// timeout height (both 0 to rely solely on timeout_timestamp).
+	TimeoutRevisionNumber uint64 `protobuf:"varint,5,opt,name=timeout_revision_number,json=timeoutRevisionNumber,proto3" json:"timeout_revision_number,omitempty"`
+	TimeoutRevisionHeight uint64 `protobuf:"varint,6,opt,name=timeout_revision_height,json=timeoutRevisionHeight,proto3" json:"timeout_revision_height,omitempty"`
+	// timeout_timestamp is the IBC timeout in unix nanoseconds (0 if using
+	// timeout_revision_height). At least one of height or timestamp must be set.
+	TimeoutTimestamp uint64 `protobuf:"varint,7,opt,name=timeout_timestamp,json=timeoutTimestamp,proto3" json:"timeout_timestamp,omitempty"`
+	// memo is an optional ICS-20 packet memo (e.g. remote PFM forward or
+	// earth_shield payload), up to MaxPrivateIBCMemoBytes (4096).
+	Memo string `protobuf:"bytes,8,opt,name=memo,proto3" json:"memo,omitempty"`
+	// fee is the uerth the bundle pays to fee_collector; must equal the tx fee.
+	Fee uint64 `protobuf:"varint,9,opt,name=fee,proto3" json:"fee,omitempty"`
+	// refund_pc (32-byte BN254 field element) and refund_ciphertext (636-byte
+	// amount-blind v2 ciphertext) receive an automatic shielded refund if the
+	// outbound IBC packet times out or receives an error acknowledgement.
+	RefundPc         []byte `protobuf:"bytes,10,opt,name=refund_pc,json=refundPc,proto3" json:"refund_pc,omitempty"`
+	RefundCiphertext []byte `protobuf:"bytes,11,opt,name=refund_ciphertext,json=refundCiphertext,proto3" json:"refund_ciphertext,omitempty"`
+}
+
+func (m *MsgSendIBC) Reset()         { *m = MsgSendIBC{} }
+func (m *MsgSendIBC) String() string { return proto.CompactTextString(m) }
+func (*MsgSendIBC) ProtoMessage()    {}
+func (*MsgSendIBC) Descriptor() ([]byte, []int) {
+	return fileDescriptor_1ebca43cd33b1189, []int{10}
+}
+func (m *MsgSendIBC) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgSendIBC) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgSendIBC.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgSendIBC) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgSendIBC.Merge(m, src)
+}
+func (m *MsgSendIBC) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgSendIBC) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgSendIBC.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgSendIBC proto.InternalMessageInfo
+
+func (m *MsgSendIBC) GetBundle() Bundle {
+	if m != nil {
+		return m.Bundle
+	}
+	return Bundle{}
+}
+
+func (m *MsgSendIBC) GetSourcePort() string {
+	if m != nil {
+		return m.SourcePort
+	}
+	return ""
+}
+
+func (m *MsgSendIBC) GetSourceChannel() string {
+	if m != nil {
+		return m.SourceChannel
+	}
+	return ""
+}
+
+func (m *MsgSendIBC) GetReceiver() string {
+	if m != nil {
+		return m.Receiver
+	}
+	return ""
+}
+
+func (m *MsgSendIBC) GetTimeoutRevisionNumber() uint64 {
+	if m != nil {
+		return m.TimeoutRevisionNumber
+	}
+	return 0
+}
+
+func (m *MsgSendIBC) GetTimeoutRevisionHeight() uint64 {
+	if m != nil {
+		return m.TimeoutRevisionHeight
+	}
+	return 0
+}
+
+func (m *MsgSendIBC) GetTimeoutTimestamp() uint64 {
+	if m != nil {
+		return m.TimeoutTimestamp
+	}
+	return 0
+}
+
+func (m *MsgSendIBC) GetMemo() string {
+	if m != nil {
+		return m.Memo
+	}
+	return ""
+}
+
+func (m *MsgSendIBC) GetFee() uint64 {
+	if m != nil {
+		return m.Fee
+	}
+	return 0
+}
+
+func (m *MsgSendIBC) GetRefundPc() []byte {
+	if m != nil {
+		return m.RefundPc
+	}
+	return nil
+}
+
+func (m *MsgSendIBC) GetRefundCiphertext() []byte {
+	if m != nil {
+		return m.RefundCiphertext
+	}
+	return nil
+}
+
+// MsgSendIBCResponse returns the bundle's output note positions and the sent
+// IBC packet sequence number.
+type MsgSendIBCResponse struct {
+	Positions []uint64 `protobuf:"varint,1,rep,packed,name=positions,proto3" json:"positions,omitempty"`
+	Sequence  uint64   `protobuf:"varint,2,opt,name=sequence,proto3" json:"sequence,omitempty"`
+}
+
+func (m *MsgSendIBCResponse) Reset()         { *m = MsgSendIBCResponse{} }
+func (m *MsgSendIBCResponse) String() string { return proto.CompactTextString(m) }
+func (*MsgSendIBCResponse) ProtoMessage()    {}
+func (*MsgSendIBCResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_1ebca43cd33b1189, []int{11}
+}
+func (m *MsgSendIBCResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgSendIBCResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgSendIBCResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgSendIBCResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgSendIBCResponse.Merge(m, src)
+}
+func (m *MsgSendIBCResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgSendIBCResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgSendIBCResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgSendIBCResponse proto.InternalMessageInfo
+
+func (m *MsgSendIBCResponse) GetPositions() []uint64 {
+	if m != nil {
+		return m.Positions
+	}
+	return nil
+}
+
+func (m *MsgSendIBCResponse) GetSequence() uint64 {
+	if m != nil {
+		return m.Sequence
+	}
+	return 0
+}
+
 func init() {
 	proto.RegisterType((*MsgUpdateParams)(nil), "earth.shielded.v1.MsgUpdateParams")
 	proto.RegisterType((*MsgUpdateParamsResponse)(nil), "earth.shielded.v1.MsgUpdateParamsResponse")
@@ -679,67 +883,81 @@ func init() {
 	proto.RegisterType((*MsgSendResponse)(nil), "earth.shielded.v1.MsgSendResponse")
 	proto.RegisterType((*MsgExecuteContractPrivate)(nil), "earth.shielded.v1.MsgExecuteContractPrivate")
 	proto.RegisterType((*MsgExecuteContractPrivateResponse)(nil), "earth.shielded.v1.MsgExecuteContractPrivateResponse")
+	proto.RegisterType((*MsgSendIBC)(nil), "earth.shielded.v1.MsgSendIBC")
+	proto.RegisterType((*MsgSendIBCResponse)(nil), "earth.shielded.v1.MsgSendIBCResponse")
 }
 
 func init() { proto.RegisterFile("earth/shielded/v1/tx.proto", fileDescriptor_1ebca43cd33b1189) }
 
 var fileDescriptor_1ebca43cd33b1189 = []byte{
-	// 876 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xa4, 0x55, 0xcf, 0x6f, 0x1b, 0x45,
-	0x14, 0xce, 0xda, 0x1b, 0xc7, 0x7e, 0x84, 0x36, 0x59, 0x45, 0xd4, 0x5e, 0x2a, 0x93, 0x2e, 0x3d,
-	0x04, 0x97, 0x7a, 0x49, 0x1b, 0x40, 0x8a, 0xb8, 0xd4, 0x11, 0xa0, 0x4a, 0xb5, 0x88, 0xb6, 0xe2,
-	0xc2, 0x01, 0x6b, 0xbc, 0xfb, 0xba, 0x5e, 0x91, 0xdd, 0x59, 0xed, 0x8c, 0xdd, 0x54, 0xe2, 0x80,
-	0x38, 0xf6, 0xc4, 0x89, 0x13, 0xe2, 0xcc, 0x31, 0x07, 0x8e, 0xfc, 0x01, 0x3d, 0x56, 0x5c, 0xe0,
-	0x84, 0x50, 0x72, 0xc8, 0xbf, 0x81, 0xe6, 0xc7, 0x4e, 0xea, 0x5f, 0x09, 0xd0, 0x8b, 0xb5, 0xf3,
-	0xde, 0x37, 0xdf, 0x7b, 0xdf, 0xf7, 0x66, 0xc6, 0xe0, 0x22, 0x29, 0xf8, 0xc8, 0x67, 0xa3, 0x04,
-	0x8f, 0x22, 0x8c, 0xfc, 0xc9, 0xae, 0xcf, 0x8f, 0xbb, 0x79, 0x41, 0x39, 0x75, 0x36, 0x65, 0xae,
-	0x5b, 0xe6, 0xba, 0x93, 0x5d, 0x77, 0x93, 0xa4, 0x49, 0x46, 0x7d, 0xf9, 0xab, 0x50, 0x6e, 0x3b,
-	0xa4, 0x2c, 0xa5, 0xcc, 0x1f, 0x12, 0x86, 0xfe, 0x64, 0x77, 0x88, 0x9c, 0xec, 0xfa, 0x21, 0x4d,
-	0x32, 0x9d, 0xbf, 0xa1, 0xf3, 0x29, 0x8b, 0x05, 0x7b, 0xca, 0x62, 0x9d, 0x68, 0xa9, 0xc4, 0x40,
-	0xae, 0x7c, 0xb5, 0x28, 0x39, 0xe7, 0xbb, 0xca, 0x49, 0x41, 0xd2, 0x32, 0xbf, 0x3d, 0x9f, 0x37,
-	0x5d, 0x2a, 0xc4, 0x56, 0x4c, 0x63, 0xaa, 0x98, 0xc5, 0x97, 0x8a, 0x7a, 0xbf, 0x59, 0x70, 0xbd,
-	0xcf, 0xe2, 0x2f, 0xf3, 0x88, 0x70, 0x3c, 0x94, 0x8c, 0xce, 0x47, 0xd0, 0x20, 0x63, 0x3e, 0xa2,
-	0x45, 0xc2, 0x9f, 0x35, 0xad, 0x6d, 0x6b, 0xa7, 0xd1, 0x6b, 0xfe, 0xfe, 0xeb, 0xdd, 0x2d, 0xdd,
-	0xd0, 0x83, 0x28, 0x2a, 0x90, 0xb1, 0xc7, 0xbc, 0x48, 0xb2, 0x38, 0xb8, 0x80, 0x3a, 0x9f, 0x40,
-	0x4d, 0xf5, 0xd4, 0xac, 0x6c, 0x5b, 0x3b, 0x6f, 0xdc, 0x6b, 0x75, 0xe7, 0xec, 0xea, 0xaa, 0x12,
-	0xbd, 0xc6, 0x8b, 0xbf, 0xde, 0x59, 0xf9, 0xe5, 0xfc, 0xa4, 0x63, 0x05, 0x7a, 0xcf, 0xfe, 0xfd,
-	0xef, 0xcf, 0x4f, 0x3a, 0x17, 0x6c, 0xcf, 0xcf, 0x4f, 0x3a, 0x5a, 0xd4, 0xf1, 0x85, 0xac, 0x99,
-	0x56, 0xbd, 0x16, 0xdc, 0x98, 0x09, 0x05, 0xc8, 0x72, 0x9a, 0x31, 0xf4, 0x7e, 0xb4, 0x60, 0xa3,
-	0xcf, 0xe2, 0x00, 0xe3, 0x84, 0x71, 0x2c, 0x1e, 0x30, 0x86, 0xfc, 0x7f, 0x4b, 0xdb, 0x82, 0xd5,
-	0x08, 0x33, 0x9a, 0x4a, 0x65, 0x8d, 0x40, 0x2d, 0xf6, 0xf7, 0xe6, 0x5b, 0xbe, 0xb5, 0xa8, 0xe5,
-	0xa9, 0x1e, 0xbc, 0x0f, 0xa1, 0x39, 0x1b, 0x2b, 0x9b, 0x76, 0x5a, 0x50, 0x27, 0x22, 0x30, 0x48,
-	0x22, 0xd9, 0xde, 0x7a, 0xb0, 0x26, 0xd7, 0x0f, 0x23, 0xef, 0x0f, 0x0b, 0x1a, 0x7d, 0x16, 0x3f,
-	0x96, 0xbc, 0xce, 0x07, 0x50, 0x63, 0x98, 0x45, 0x58, 0x5c, 0xa9, 0x42, 0xe3, 0xc4, 0x74, 0x48,
-	0x4a, 0xc7, 0x19, 0x37, 0xd3, 0xd1, 0x70, 0x71, 0x4c, 0xbb, 0xfa, 0x98, 0x76, 0x0f, 0x68, 0x92,
-	0x4d, 0x4d, 0x47, 0xed, 0x71, 0xae, 0x41, 0x25, 0x0f, 0x9b, 0x55, 0xd9, 0x52, 0x25, 0x0f, 0x9d,
-	0x36, 0x40, 0x98, 0xe4, 0x23, 0x2c, 0x38, 0x1e, 0xf3, 0xa6, 0x2d, 0xe3, 0xaf, 0x44, 0xf6, 0x3b,
-	0xc2, 0x1a, 0x5d, 0x5a, 0xf8, 0xe2, 0x2e, 0xf2, 0x45, 0x69, 0xf1, 0xbe, 0x80, 0x4d, 0xb3, 0x30,
-	0x4e, 0xb8, 0x50, 0xcf, 0x29, 0x4b, 0x78, 0x42, 0x33, 0x29, 0xd1, 0x0e, 0xcc, 0x5a, 0x16, 0xa7,
-	0x69, 0x9a, 0xf0, 0x14, 0xb5, 0x1c, 0x51, 0xdc, 0x44, 0xbc, 0xe7, 0x16, 0xac, 0x09, 0x46, 0xcc,
-	0x22, 0xe7, 0x63, 0xa8, 0x0d, 0xc7, 0x59, 0x74, 0x84, 0x92, 0x65, 0xf1, 0xa1, 0xec, 0x49, 0x40,
-	0xcf, 0x16, 0xb2, 0x03, 0x0d, 0x77, 0xf6, 0xa0, 0x5e, 0x60, 0x88, 0xc9, 0x04, 0x0b, 0x35, 0xf5,
-	0x4b, 0x3c, 0x36, 0x48, 0x67, 0x03, 0xaa, 0x4f, 0x10, 0xa5, 0x51, 0x76, 0x20, 0x3e, 0x3d, 0x5f,
-	0x5e, 0x30, 0xd1, 0x8b, 0xd1, 0x76, 0x13, 0x1a, 0xa5, 0x16, 0xd6, 0xb4, 0xb6, 0xab, 0x3b, 0x76,
-	0x70, 0x11, 0xf0, 0x7e, 0xae, 0x40, 0xab, 0xcf, 0xe2, 0x4f, 0x8f, 0x31, 0x1c, 0x73, 0x3c, 0xa0,
-	0x19, 0x2f, 0x48, 0xc8, 0x0f, 0x8b, 0x64, 0x42, 0x38, 0xbe, 0x96, 0x9e, 0x50, 0x73, 0x5d, 0xad,
-	0xa7, 0x44, 0x0a, 0x3d, 0x29, 0x8b, 0xf5, 0xe0, 0xc5, 0xa7, 0x73, 0x1b, 0xae, 0x3d, 0x25, 0x2c,
-	0x1d, 0xc4, 0x84, 0x0d, 0x8e, 0x92, 0x34, 0x51, 0xd3, 0xb7, 0x83, 0x75, 0x11, 0xfd, 0x9c, 0xb0,
-	0x47, 0x22, 0x56, 0xfa, 0xb0, 0x6a, 0x7c, 0x70, 0xde, 0x86, 0x46, 0x81, 0x4f, 0xc6, 0x59, 0x34,
-	0xc8, 0xc3, 0x66, 0x4d, 0xf2, 0xd5, 0x55, 0xe0, 0x30, 0x74, 0xee, 0xc0, 0xa6, 0x4e, 0xbe, 0x72,
-	0xaa, 0xd6, 0x24, 0x68, 0x43, 0x25, 0x0e, 0x4c, 0xdc, 0xfb, 0xc9, 0x82, 0x5b, 0x4b, 0x0d, 0x32,
-	0x26, 0x3b, 0x60, 0x47, 0x84, 0x13, 0x7d, 0x8d, 0xe4, 0xf7, 0xb4, 0xf1, 0x95, 0x19, 0xe3, 0xc5,
-	0x91, 0x53, 0xb5, 0x30, 0x92, 0x82, 0xeb, 0x81, 0x59, 0x3b, 0xef, 0xc1, 0x46, 0xd9, 0xbd, 0x21,
-	0xb0, 0x25, 0xc1, 0x75, 0x2d, 0xa2, 0x0c, 0xdf, 0x3b, 0xab, 0x42, 0xb5, 0xcf, 0x62, 0xe7, 0x6b,
-	0x58, 0x9f, 0x7a, 0x56, 0xbd, 0x05, 0x93, 0x9a, 0x79, 0xbc, 0xdc, 0xce, 0xd5, 0x18, 0x23, 0x90,
-	0xc0, 0x9b, 0xd3, 0x8f, 0xdb, 0xbb, 0x8b, 0x37, 0x4f, 0x81, 0xdc, 0x3b, 0xff, 0x02, 0x64, 0x4a,
-	0x3c, 0x82, 0x9a, 0x7e, 0x6f, 0x6e, 0x2e, 0xde, 0xa6, 0xb2, 0xee, 0xed, 0xcb, 0xb2, 0x86, 0xed,
-	0x33, 0xb0, 0xe5, 0x95, 0x74, 0x97, 0xa0, 0x31, 0x8b, 0x5c, 0x6f, 0x79, 0xce, 0xf0, 0x7c, 0x0b,
-	0x6f, 0x2d, 0xb9, 0x1c, 0xef, 0x2f, 0xde, 0xbd, 0x18, 0xed, 0xee, 0xfd, 0x17, 0x74, 0x59, 0xdd,
-	0x5d, 0xfd, 0x4e, 0x3c, 0x8c, 0xbd, 0x87, 0x2f, 0x4e, 0xdb, 0xd6, 0xcb, 0xd3, 0xb6, 0xf5, 0xf7,
-	0x69, 0xdb, 0xfa, 0xe1, 0xac, 0xbd, 0xf2, 0xf2, 0xac, 0xbd, 0xf2, 0xe7, 0x59, 0x7b, 0xe5, 0x2b,
-	0x3f, 0x4e, 0xf8, 0x68, 0x3c, 0xec, 0x86, 0x34, 0xf5, 0x65, 0x81, 0xbb, 0x19, 0xf2, 0xa7, 0xb4,
-	0xf8, 0xc6, 0x9f, 0x7b, 0x03, 0xf9, 0xb3, 0x1c, 0xd9, 0xb0, 0x26, 0xff, 0x8a, 0xef, 0xff, 0x13,
-	0x00, 0x00, 0xff, 0xff, 0xdf, 0xb4, 0x1e, 0x55, 0x7a, 0x08, 0x00, 0x00,
+	// 1057 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xa4, 0x56, 0xcf, 0x6f, 0xdc, 0x44,
+	0x14, 0x8e, 0x13, 0x67, 0xb3, 0xfb, 0x92, 0xa6, 0x89, 0x15, 0xc8, 0xc6, 0x94, 0x6d, 0x6a, 0x5a,
+	0x29, 0xa4, 0x74, 0x4d, 0xda, 0x50, 0xa4, 0x88, 0x4b, 0x77, 0xc5, 0x8f, 0x48, 0x4d, 0x1b, 0xb9,
+	0x70, 0xe1, 0xc0, 0xca, 0x6b, 0xbf, 0x7a, 0x47, 0xc4, 0x1e, 0xe3, 0x99, 0xdd, 0xa6, 0x12, 0x07,
+	0xc4, 0xb1, 0x27, 0x4e, 0x9c, 0x10, 0x67, 0x8e, 0x39, 0x54, 0x9c, 0xf8, 0x03, 0x7a, 0xac, 0xb8,
+	0xc0, 0x09, 0xa1, 0xe4, 0x90, 0x7f, 0x03, 0xcd, 0x0f, 0x7b, 0xbb, 0xbf, 0x92, 0xd0, 0x5e, 0xda,
+	0x99, 0xf7, 0x7d, 0xf3, 0xe6, 0x7d, 0xef, 0x7b, 0xde, 0x09, 0xd8, 0xe8, 0x67, 0xbc, 0xe3, 0xb2,
+	0x0e, 0xc1, 0x83, 0x10, 0x43, 0xb7, 0xb7, 0xe5, 0xf2, 0xc3, 0x7a, 0x9a, 0x51, 0x4e, 0xad, 0x65,
+	0x89, 0xd5, 0x73, 0xac, 0xde, 0xdb, 0xb2, 0x97, 0xfd, 0x98, 0x24, 0xd4, 0x95, 0xff, 0x2a, 0x96,
+	0x5d, 0x0b, 0x28, 0x8b, 0x29, 0x73, 0xdb, 0x3e, 0x43, 0xb7, 0xb7, 0xd5, 0x46, 0xee, 0x6f, 0xb9,
+	0x01, 0x25, 0x89, 0xc6, 0x57, 0x35, 0x1e, 0xb3, 0x48, 0x64, 0x8f, 0x59, 0xa4, 0x81, 0x35, 0x05,
+	0xb4, 0xe4, 0xce, 0x55, 0x9b, 0x3c, 0xe7, 0x68, 0x55, 0xa9, 0x9f, 0xf9, 0x71, 0x8e, 0xaf, 0x8f,
+	0xe2, 0x45, 0x95, 0x8a, 0xb1, 0x12, 0xd1, 0x88, 0xaa, 0xcc, 0x62, 0xa5, 0xa2, 0xce, 0x1f, 0x06,
+	0x5c, 0xde, 0x63, 0xd1, 0x57, 0x69, 0xe8, 0x73, 0xdc, 0x97, 0x19, 0xad, 0xbb, 0x50, 0xf1, 0xbb,
+	0xbc, 0x43, 0x33, 0xc2, 0x9f, 0x56, 0x8d, 0x75, 0x63, 0xa3, 0xd2, 0xa8, 0xfe, 0xf9, 0xfc, 0xd6,
+	0x8a, 0x2e, 0xe8, 0x5e, 0x18, 0x66, 0xc8, 0xd8, 0x23, 0x9e, 0x91, 0x24, 0xf2, 0xfa, 0x54, 0xeb,
+	0x13, 0x28, 0xa9, 0x9a, 0xaa, 0xd3, 0xeb, 0xc6, 0xc6, 0xfc, 0xed, 0xb5, 0xfa, 0x48, 0xbb, 0xea,
+	0xea, 0x8a, 0x46, 0xe5, 0xc5, 0x3f, 0x57, 0xa7, 0x7e, 0x3b, 0x3d, 0xda, 0x34, 0x3c, 0x7d, 0x66,
+	0xe7, 0xce, 0x8f, 0xa7, 0x47, 0x9b, 0xfd, 0x6c, 0xcf, 0x4e, 0x8f, 0x36, 0xb5, 0xa8, 0xc3, 0xbe,
+	0xac, 0xa1, 0x52, 0x9d, 0x35, 0x58, 0x1d, 0x0a, 0x79, 0xc8, 0x52, 0x9a, 0x30, 0x74, 0x7e, 0x36,
+	0x60, 0x69, 0x8f, 0x45, 0x1e, 0x46, 0x84, 0x71, 0xcc, 0xee, 0x31, 0x86, 0xfc, 0xb5, 0xa5, 0xad,
+	0xc0, 0x6c, 0x88, 0x09, 0x8d, 0xa5, 0xb2, 0x8a, 0xa7, 0x36, 0x3b, 0xdb, 0xa3, 0x25, 0x5f, 0x1b,
+	0x57, 0xf2, 0x40, 0x0d, 0xce, 0x47, 0x50, 0x1d, 0x8e, 0xe5, 0x45, 0x5b, 0x6b, 0x50, 0xf6, 0x45,
+	0xa0, 0x45, 0x42, 0x59, 0xde, 0x82, 0x37, 0x27, 0xf7, 0xbb, 0xa1, 0xf3, 0x97, 0x01, 0x95, 0x3d,
+	0x16, 0x3d, 0x92, 0x79, 0xad, 0x0f, 0xa1, 0xc4, 0x30, 0x09, 0x31, 0x3b, 0x57, 0x85, 0xe6, 0x09,
+	0x77, 0xfc, 0x98, 0x76, 0x13, 0x5e, 0xb8, 0xa3, 0xe9, 0x62, 0x4c, 0xeb, 0x7a, 0x4c, 0xeb, 0x4d,
+	0x4a, 0x92, 0x01, 0x77, 0xd4, 0x19, 0x6b, 0x11, 0xa6, 0xd3, 0xa0, 0x3a, 0x23, 0x4b, 0x9a, 0x4e,
+	0x03, 0xab, 0x06, 0x10, 0x90, 0xb4, 0x83, 0x19, 0xc7, 0x43, 0x5e, 0x35, 0x65, 0xfc, 0x95, 0xc8,
+	0xce, 0xa6, 0x68, 0x8d, 0xbe, 0x5a, 0xf4, 0xc5, 0x1e, 0xd7, 0x17, 0xa5, 0xc5, 0x79, 0x08, 0xcb,
+	0xc5, 0xa6, 0xe8, 0x84, 0x0d, 0xe5, 0x94, 0x32, 0xc2, 0x09, 0x4d, 0xa4, 0x44, 0xd3, 0x2b, 0xf6,
+	0xf2, 0x72, 0x1a, 0xc7, 0x84, 0xc7, 0xa8, 0xe5, 0x88, 0xcb, 0x8b, 0x88, 0xf3, 0xcc, 0x80, 0x39,
+	0x91, 0x11, 0x93, 0xd0, 0xfa, 0x18, 0x4a, 0xed, 0x6e, 0x12, 0x1e, 0xa0, 0xcc, 0x32, 0x7e, 0x28,
+	0x1b, 0x92, 0xd0, 0x30, 0x85, 0x6c, 0x4f, 0xd3, 0xad, 0x6d, 0x28, 0x67, 0x18, 0x20, 0xe9, 0x61,
+	0xa6, 0x5c, 0x3f, 0xa3, 0xc7, 0x05, 0xd3, 0x5a, 0x82, 0x99, 0xc7, 0x88, 0xb2, 0x51, 0xa6, 0x27,
+	0x96, 0x8e, 0x2b, 0x3f, 0x30, 0x51, 0x4b, 0xa1, 0xed, 0x0a, 0x54, 0x72, 0x2d, 0xac, 0x6a, 0xac,
+	0xcf, 0x6c, 0x98, 0x5e, 0x3f, 0xe0, 0xfc, 0x3a, 0x0d, 0x6b, 0x7b, 0x2c, 0xfa, 0xf4, 0x10, 0x83,
+	0x2e, 0xc7, 0x26, 0x4d, 0x78, 0xe6, 0x07, 0x7c, 0x3f, 0x23, 0x3d, 0x9f, 0xe3, 0x1b, 0xe9, 0x09,
+	0x74, 0xae, 0xf3, 0xf5, 0xe4, 0x4c, 0xa1, 0x27, 0x66, 0x91, 0x36, 0x5e, 0x2c, 0xad, 0xeb, 0xb0,
+	0xf8, 0xc4, 0x67, 0x71, 0x2b, 0xf2, 0x59, 0xeb, 0x80, 0xc4, 0x44, 0xb9, 0x6f, 0x7a, 0x0b, 0x22,
+	0xfa, 0xb9, 0xcf, 0xee, 0x8b, 0x58, 0xde, 0x87, 0xd9, 0xa2, 0x0f, 0xd6, 0x3b, 0x50, 0xc9, 0xf0,
+	0x71, 0x37, 0x09, 0x5b, 0x69, 0x50, 0x2d, 0xc9, 0x7c, 0x65, 0x15, 0xd8, 0x0f, 0xac, 0x9b, 0xb0,
+	0xac, 0xc1, 0x57, 0xa6, 0x6a, 0x4e, 0x92, 0x96, 0x14, 0xd0, 0x2c, 0xe2, 0xce, 0x2f, 0x06, 0x5c,
+	0x9b, 0xd8, 0xa0, 0xa2, 0xc9, 0x16, 0x98, 0xa1, 0xcf, 0x7d, 0xfd, 0x19, 0xc9, 0xf5, 0x60, 0xe3,
+	0xa7, 0x87, 0x1a, 0x2f, 0x46, 0x4e, 0xdd, 0x85, 0xa1, 0x14, 0x5c, 0xf6, 0x8a, 0xbd, 0xf5, 0x3e,
+	0x2c, 0xe5, 0xd5, 0x17, 0x09, 0x4c, 0x99, 0xe0, 0xb2, 0x16, 0x51, 0xf8, 0xf7, 0xfb, 0x0c, 0x80,
+	0x76, 0x7c, 0xb7, 0xd1, 0x7c, 0x7d, 0xc3, 0xae, 0xc2, 0x3c, 0xa3, 0xdd, 0x2c, 0xc0, 0x56, 0x4a,
+	0x33, 0xed, 0x99, 0x07, 0x2a, 0xb4, 0x4f, 0x33, 0x6e, 0xdd, 0x80, 0x45, 0x4d, 0x08, 0x3a, 0x7e,
+	0x92, 0xe0, 0x81, 0xac, 0xba, 0xe2, 0x5d, 0x52, 0xd1, 0xa6, 0x0a, 0x2a, 0x59, 0x7a, 0x90, 0x4d,
+	0x49, 0xe8, 0x8f, 0xeb, 0x5d, 0x58, 0xe5, 0x24, 0x46, 0xda, 0xe5, 0xad, 0x0c, 0x7b, 0x84, 0x11,
+	0x9a, 0xb4, 0x92, 0x6e, 0xdc, 0xc6, 0x4c, 0x5b, 0xf7, 0x96, 0x86, 0x3d, 0x8d, 0x3e, 0x90, 0xe0,
+	0xd8, 0x73, 0x1d, 0x24, 0x51, 0x87, 0x4b, 0x6b, 0x47, 0xcf, 0x7d, 0x21, 0x41, 0xe1, 0x73, 0x7e,
+	0x4e, 0xfc, 0xcf, 0xb8, 0x1f, 0xa7, 0xd2, 0x67, 0xd3, 0x5b, 0xd2, 0xc0, 0x97, 0x79, 0x5c, 0x38,
+	0x18, 0x63, 0x4c, 0xab, 0x65, 0x59, 0xb4, 0x5c, 0xe7, 0x73, 0x55, 0x99, 0x30, 0x57, 0x70, 0x91,
+	0xb9, 0x9a, 0x9f, 0x30, 0x57, 0x0f, 0xc0, 0xea, 0xfb, 0x76, 0xb1, 0x8f, 0x55, 0x34, 0x97, 0xe1,
+	0x77, 0x5d, 0x4c, 0x02, 0x94, 0x0e, 0x99, 0x5e, 0xb1, 0xbf, 0xfd, 0xdc, 0x84, 0x99, 0x3d, 0x16,
+	0x59, 0xdf, 0xc0, 0xc2, 0xc0, 0xfb, 0xea, 0x8c, 0x99, 0x80, 0xa1, 0x57, 0xcc, 0xde, 0x3c, 0x9f,
+	0x53, 0x54, 0xe8, 0xc3, 0xa5, 0xc1, 0x57, 0xee, 0xbd, 0xf1, 0x87, 0x07, 0x48, 0xf6, 0xcd, 0x0b,
+	0x90, 0x8a, 0x2b, 0xee, 0x43, 0x49, 0x3f, 0x3c, 0x57, 0xc6, 0x1f, 0x53, 0xa8, 0x7d, 0xfd, 0x2c,
+	0xb4, 0xc8, 0xf6, 0x19, 0x98, 0xf2, 0xb7, 0xd9, 0x9e, 0xc0, 0xc6, 0x24, 0xb4, 0x9d, 0xc9, 0x58,
+	0x91, 0xe7, 0x7b, 0x78, 0x7b, 0xc2, 0xaf, 0xe4, 0x07, 0xe3, 0x4f, 0x8f, 0x67, 0xdb, 0xdb, 0xff,
+	0x87, 0x5d, 0xdc, 0xfe, 0x10, 0xe6, 0xf2, 0x6f, 0xfc, 0xdd, 0xc9, 0xc5, 0xee, 0x36, 0x9a, 0xf6,
+	0x8d, 0x33, 0xe1, 0x3c, 0xa1, 0x3d, 0xfb, 0x83, 0x78, 0x72, 0x1b, 0xbb, 0x2f, 0x8e, 0x6b, 0xc6,
+	0xcb, 0xe3, 0x9a, 0xf1, 0xef, 0x71, 0xcd, 0xf8, 0xe9, 0xa4, 0x36, 0xf5, 0xf2, 0xa4, 0x36, 0xf5,
+	0xf7, 0x49, 0x6d, 0xea, 0x6b, 0x37, 0x22, 0xbc, 0xd3, 0x6d, 0xd7, 0x03, 0x1a, 0xbb, 0x32, 0xe3,
+	0xad, 0x04, 0xf9, 0x13, 0x9a, 0x7d, 0xeb, 0x8e, 0xbc, 0xae, 0xfc, 0x69, 0x8a, 0xac, 0x5d, 0x92,
+	0x7f, 0xe4, 0xdd, 0xf9, 0x2f, 0x00, 0x00, 0xff, 0xff, 0x17, 0xf9, 0x94, 0x63, 0xd4, 0x0a, 0x00,
+	0x00,
 }
 
 // Reference imports to suppress errors if they are not otherwise used.
@@ -768,6 +986,11 @@ type MsgClient interface {
 	// shielded-only denoms such as uanml) to the contract's wasm_vault balance.
 	// Unsigned; see MsgExecuteContractPrivate.
 	ExecuteContractPrivate(ctx context.Context, in *MsgExecuteContractPrivate, opts ...grpc.CallOption) (*MsgExecuteContractPrivateResponse, error)
+	// SendIBC spends shielded notes through a bundle to transfer a single
+	// released coin over ICS-20 IBC from the anonymous shielded_ibc module
+	// account, automatically refunding into the shielded pool on timeout or
+	// error acknowledgement. Unsigned; see MsgSendIBC.
+	SendIBC(ctx context.Context, in *MsgSendIBC, opts ...grpc.CallOption) (*MsgSendIBCResponse, error)
 }
 
 type msgClient struct {
@@ -823,6 +1046,15 @@ func (c *msgClient) ExecuteContractPrivate(ctx context.Context, in *MsgExecuteCo
 	return out, nil
 }
 
+func (c *msgClient) SendIBC(ctx context.Context, in *MsgSendIBC, opts ...grpc.CallOption) (*MsgSendIBCResponse, error) {
+	out := new(MsgSendIBCResponse)
+	err := c.cc.Invoke(ctx, "/earth.shielded.v1.Msg/SendIBC", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // MsgServer is the server API for Msg service.
 type MsgServer interface {
 	// UpdateParams updates the module parameters (governance).
@@ -839,6 +1071,11 @@ type MsgServer interface {
 	// shielded-only denoms such as uanml) to the contract's wasm_vault balance.
 	// Unsigned; see MsgExecuteContractPrivate.
 	ExecuteContractPrivate(context.Context, *MsgExecuteContractPrivate) (*MsgExecuteContractPrivateResponse, error)
+	// SendIBC spends shielded notes through a bundle to transfer a single
+	// released coin over ICS-20 IBC from the anonymous shielded_ibc module
+	// account, automatically refunding into the shielded pool on timeout or
+	// error acknowledgement. Unsigned; see MsgSendIBC.
+	SendIBC(context.Context, *MsgSendIBC) (*MsgSendIBCResponse, error)
 }
 
 // UnimplementedMsgServer can be embedded to have forward compatible implementations.
@@ -859,6 +1096,9 @@ func (*UnimplementedMsgServer) Send(ctx context.Context, req *MsgSend) (*MsgSend
 }
 func (*UnimplementedMsgServer) ExecuteContractPrivate(ctx context.Context, req *MsgExecuteContractPrivate) (*MsgExecuteContractPrivateResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ExecuteContractPrivate not implemented")
+}
+func (*UnimplementedMsgServer) SendIBC(ctx context.Context, req *MsgSendIBC) (*MsgSendIBCResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SendIBC not implemented")
 }
 
 func RegisterMsgServer(s grpc1.Server, srv MsgServer) {
@@ -955,6 +1195,24 @@ func _Msg_ExecuteContractPrivate_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Msg_SendIBC_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgSendIBC)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).SendIBC(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/earth.shielded.v1.Msg/SendIBC",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).SendIBC(ctx, req.(*MsgSendIBC))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 var Msg_serviceDesc = _Msg_serviceDesc
 var _Msg_serviceDesc = grpc.ServiceDesc{
 	ServiceName: "earth.shielded.v1.Msg",
@@ -979,6 +1237,10 @@ var _Msg_serviceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExecuteContractPrivate",
 			Handler:    _Msg_ExecuteContractPrivate_Handler,
+		},
+		{
+			MethodName: "SendIBC",
+			Handler:    _Msg_SendIBC_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
@@ -1437,6 +1699,147 @@ func (m *MsgExecuteContractPrivateResponse) MarshalToSizedBuffer(dAtA []byte) (i
 	return len(dAtA) - i, nil
 }
 
+func (m *MsgSendIBC) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgSendIBC) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgSendIBC) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.RefundCiphertext) > 0 {
+		i -= len(m.RefundCiphertext)
+		copy(dAtA[i:], m.RefundCiphertext)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.RefundCiphertext)))
+		i--
+		dAtA[i] = 0x5a
+	}
+	if len(m.RefundPc) > 0 {
+		i -= len(m.RefundPc)
+		copy(dAtA[i:], m.RefundPc)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.RefundPc)))
+		i--
+		dAtA[i] = 0x52
+	}
+	if m.Fee != 0 {
+		i = encodeVarintTx(dAtA, i, uint64(m.Fee))
+		i--
+		dAtA[i] = 0x48
+	}
+	if len(m.Memo) > 0 {
+		i -= len(m.Memo)
+		copy(dAtA[i:], m.Memo)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Memo)))
+		i--
+		dAtA[i] = 0x42
+	}
+	if m.TimeoutTimestamp != 0 {
+		i = encodeVarintTx(dAtA, i, uint64(m.TimeoutTimestamp))
+		i--
+		dAtA[i] = 0x38
+	}
+	if m.TimeoutRevisionHeight != 0 {
+		i = encodeVarintTx(dAtA, i, uint64(m.TimeoutRevisionHeight))
+		i--
+		dAtA[i] = 0x30
+	}
+	if m.TimeoutRevisionNumber != 0 {
+		i = encodeVarintTx(dAtA, i, uint64(m.TimeoutRevisionNumber))
+		i--
+		dAtA[i] = 0x28
+	}
+	if len(m.Receiver) > 0 {
+		i -= len(m.Receiver)
+		copy(dAtA[i:], m.Receiver)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Receiver)))
+		i--
+		dAtA[i] = 0x22
+	}
+	if len(m.SourceChannel) > 0 {
+		i -= len(m.SourceChannel)
+		copy(dAtA[i:], m.SourceChannel)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.SourceChannel)))
+		i--
+		dAtA[i] = 0x1a
+	}
+	if len(m.SourcePort) > 0 {
+		i -= len(m.SourcePort)
+		copy(dAtA[i:], m.SourcePort)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.SourcePort)))
+		i--
+		dAtA[i] = 0x12
+	}
+	{
+		size, err := m.Bundle.MarshalToSizedBuffer(dAtA[:i])
+		if err != nil {
+			return 0, err
+		}
+		i -= size
+		i = encodeVarintTx(dAtA, i, uint64(size))
+	}
+	i--
+	dAtA[i] = 0xa
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgSendIBCResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgSendIBCResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgSendIBCResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.Sequence != 0 {
+		i = encodeVarintTx(dAtA, i, uint64(m.Sequence))
+		i--
+		dAtA[i] = 0x10
+	}
+	if len(m.Positions) > 0 {
+		dAtA13 := make([]byte, len(m.Positions)*10)
+		var j12 int
+		for _, num := range m.Positions {
+			for num >= 1<<7 {
+				dAtA13[j12] = uint8(uint64(num)&0x7f | 0x80)
+				num >>= 7
+				j12++
+			}
+			dAtA13[j12] = uint8(num)
+			j12++
+		}
+		i -= j12
+		copy(dAtA[i:], dAtA13[:j12])
+		i = encodeVarintTx(dAtA, i, uint64(j12))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
 func encodeVarintTx(dAtA []byte, offset int, v uint64) int {
 	offset -= sovTx(v)
 	base := offset
@@ -1634,6 +2037,72 @@ func (m *MsgExecuteContractPrivateResponse) Size() (n int) {
 			l += sovTx(uint64(e))
 		}
 		n += 1 + sovTx(uint64(l)) + l
+	}
+	return n
+}
+
+func (m *MsgSendIBC) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = m.Bundle.Size()
+	n += 1 + l + sovTx(uint64(l))
+	l = len(m.SourcePort)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	l = len(m.SourceChannel)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	l = len(m.Receiver)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	if m.TimeoutRevisionNumber != 0 {
+		n += 1 + sovTx(uint64(m.TimeoutRevisionNumber))
+	}
+	if m.TimeoutRevisionHeight != 0 {
+		n += 1 + sovTx(uint64(m.TimeoutRevisionHeight))
+	}
+	if m.TimeoutTimestamp != 0 {
+		n += 1 + sovTx(uint64(m.TimeoutTimestamp))
+	}
+	l = len(m.Memo)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	if m.Fee != 0 {
+		n += 1 + sovTx(uint64(m.Fee))
+	}
+	l = len(m.RefundPc)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	l = len(m.RefundCiphertext)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	return n
+}
+
+func (m *MsgSendIBCResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if len(m.Positions) > 0 {
+		l = 0
+		for _, e := range m.Positions {
+			l += sovTx(uint64(e))
+		}
+		n += 1 + sovTx(uint64(l)) + l
+	}
+	if m.Sequence != 0 {
+		n += 1 + sovTx(uint64(m.Sequence))
 	}
 	return n
 }
@@ -3042,6 +3511,506 @@ func (m *MsgExecuteContractPrivateResponse) Unmarshal(dAtA []byte) error {
 				}
 			} else {
 				return fmt.Errorf("proto: wrong wireType = %d for field RefundPositions", wireType)
+			}
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgSendIBC) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgSendIBC: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgSendIBC: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Bundle", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if err := m.Bundle.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SourcePort", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.SourcePort = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SourceChannel", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.SourceChannel = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Receiver", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Receiver = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field TimeoutRevisionNumber", wireType)
+			}
+			m.TimeoutRevisionNumber = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.TimeoutRevisionNumber |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 6:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field TimeoutRevisionHeight", wireType)
+			}
+			m.TimeoutRevisionHeight = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.TimeoutRevisionHeight |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 7:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field TimeoutTimestamp", wireType)
+			}
+			m.TimeoutTimestamp = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.TimeoutTimestamp |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 8:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Memo", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Memo = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 9:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Fee", wireType)
+			}
+			m.Fee = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Fee |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 10:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RefundPc", wireType)
+			}
+			var byteLen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				byteLen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if byteLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + byteLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.RefundPc = append(m.RefundPc[:0], dAtA[iNdEx:postIndex]...)
+			if m.RefundPc == nil {
+				m.RefundPc = []byte{}
+			}
+			iNdEx = postIndex
+		case 11:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RefundCiphertext", wireType)
+			}
+			var byteLen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				byteLen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if byteLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + byteLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.RefundCiphertext = append(m.RefundCiphertext[:0], dAtA[iNdEx:postIndex]...)
+			if m.RefundCiphertext == nil {
+				m.RefundCiphertext = []byte{}
+			}
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgSendIBCResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgSendIBCResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgSendIBCResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType == 0 {
+				var v uint64
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return ErrIntOverflowTx
+					}
+					if iNdEx >= l {
+						return io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					v |= uint64(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				m.Positions = append(m.Positions, v)
+			} else if wireType == 2 {
+				var packedLen int
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return ErrIntOverflowTx
+					}
+					if iNdEx >= l {
+						return io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					packedLen |= int(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				if packedLen < 0 {
+					return ErrInvalidLengthTx
+				}
+				postIndex := iNdEx + packedLen
+				if postIndex < 0 {
+					return ErrInvalidLengthTx
+				}
+				if postIndex > l {
+					return io.ErrUnexpectedEOF
+				}
+				var elementCount int
+				var count int
+				for _, integer := range dAtA[iNdEx:postIndex] {
+					if integer < 128 {
+						count++
+					}
+				}
+				elementCount = count
+				if elementCount != 0 && len(m.Positions) == 0 {
+					m.Positions = make([]uint64, 0, elementCount)
+				}
+				for iNdEx < postIndex {
+					var v uint64
+					for shift := uint(0); ; shift += 7 {
+						if shift >= 64 {
+							return ErrIntOverflowTx
+						}
+						if iNdEx >= l {
+							return io.ErrUnexpectedEOF
+						}
+						b := dAtA[iNdEx]
+						iNdEx++
+						v |= uint64(b&0x7F) << shift
+						if b < 0x80 {
+							break
+						}
+					}
+					m.Positions = append(m.Positions, v)
+				}
+			} else {
+				return fmt.Errorf("proto: wrong wireType = %d for field Positions", wireType)
+			}
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Sequence", wireType)
+			}
+			m.Sequence = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Sequence |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
 			}
 		default:
 			iNdEx = preIndex

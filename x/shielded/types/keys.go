@@ -19,14 +19,26 @@ const (
 	// address passed as info.sender during MsgExecuteContractPrivate calls.
 	WasmPrivateCallerModuleName = "wasm_private_caller"
 
+	// ShieldedIBCModuleName is the transient anonymous module account used as
+	// the ICS-20 sender for MsgSendIBC and the optional zero-leakage receiver
+	// for inbound earth_shield IBC packets. Guarded by SendRestriction so its
+	// bank balance returns to zero at the end of every transfer.
+	ShieldedIBCModuleName = "shielded_ibc"
+
 	// TypeMsgExecuteContractPrivate is the protobuf type URL for private contract calls.
 	TypeMsgExecuteContractPrivate = "/earth.shielded.v1.MsgExecuteContractPrivate"
+	// TypeMsgSendIBC is the protobuf type URL for private shielded IBC transfers.
+	TypeMsgSendIBC = "/earth.shielded.v1.MsgSendIBC"
 
 	// Private CosmWasm execution bounds.
 	MinPrivateWasmGas      uint64 = 10_000
 	MaxPrivateWasmGas      uint64 = 10_000_000
 	BasePrivateWasmGas     uint64 = 100_000
 	MaxPrivateWasmMsgBytes        = 64 * 1024
+
+	// Private IBC execution bounds.
+	BasePrivateIBCGas      uint64 = 150_000
+	MaxPrivateIBCMemoBytes        = 4096
 
 	// StoreKey defines the primary module store key.
 	StoreKey = ModuleName
@@ -73,12 +85,6 @@ const (
 	// anything longer would verify as the same proof under another tx hash;
 	// anything else is refused before it is parsed.
 	ProofBytes = 14_656
-
-	// MaxCiphertextBytes bounds one note ciphertext. A note plaintext (asset,
-	// value, rho, rcm, memo) plus an ephemeral key and tag fits in far less;
-	// the bound caps what one private tx can make every node store in events
-	// and hash into its sighash.
-	MaxCiphertextBytes = 1024
 
 	// CheckTxProofCacheSize is how many verified proofs a node remembers for
 	// CheckTx (ultrahonk.VerifiedCache): a few blocks' worth of actions.
@@ -128,4 +134,7 @@ var (
 
 	// VaultBalancesKey maps (contractAddr, denom) -> escrowed amount in wasm_vault.
 	VaultBalancesKey = collections.NewPrefix(12)
+
+	// PendingIBCRefundsKey maps (port, channel, sequence) -> PendingIBCRefund.
+	PendingIBCRefundsKey = collections.NewPrefix(13)
 )

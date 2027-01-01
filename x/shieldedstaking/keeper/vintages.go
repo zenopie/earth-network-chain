@@ -18,13 +18,13 @@ import (
 //
 // Every stake note's asset names its vintage: the UTC month its stake was
 // last checked in (types.VintageDenom). The chain keeps each validator's
-// supply per vintage, S_v = sum over m of S_{v,m}: every derth creation and
-// destruction already has a public amount, and is booked to the vintage it
-// names (a delegation, a redelegation's credit and a check-in's credit to
-// the current month; an undelegation, a redelegation's source and a
-// check-in's source to the msg's vintage; a slash's debt to the vintage the
-// move's credit landed in). The pot and the rate stay one per validator:
-// B_v / S_v over every live vintage.
+// supply per vintage, S_v = sum over m of S_{v,m} * (book_scale / scale_m):
+// every derth creation and destruction already has a public amount, and is
+// booked to the vintage it names (a delegation, a redelegation's credit and
+// a check-in's credit to the current month; an undelegation, a redelegation's
+// source and a check-in's source to the msg's vintage; a slash's debt to the
+// vintage the move's credit landed in). The pot and the canonical rate stay
+// one per validator: B_v / S_v over every live vintage.
 //
 // A vintage is live in its own month and the 12 after it. At 00:00 UTC on
 // the 1st of month m + 13 vintage m retires: from then on every msg on its
@@ -34,7 +34,8 @@ import (
 // drops its Groundworks totals. Its supply stays in S_v, earning at the
 // rate, until the next epoch end reaches its book (retireDue, right before
 // processValidator): there it leaves the supply at the live rate, V =
-// floor(S_{v,m} x B_v / S_v), booked as one private undelegation of the
+// floor(S_{v,m} x factor x B_v / S_v) (factor = book_scale / scale_m), booked
+// as one private undelegation of the
 // epoch that ended, held for the vintage (an UnbondPayout with no pc), and
 // is undelegated in that same step with the epoch's other undelegations.
 // Slashes cut it as they cut any (the SDK entry). So the retired value
@@ -49,7 +50,8 @@ import (
 // retired asset is refused (ErrRetiredVintage).
 //
 // MsgCheckIn moves a live, older vintage's derth into the current vintage
-// (S_{v,old} -> S_{v,now}): no value moves and the rate does not change.
+// (deducting amount from S_{v,old} and crediting amount * (scale_to/scale_from)
+// to S_{v,now}): no value moves and the canonical rate does not change.
 
 // vintageCtx is the base vintage and the block's month.
 func (k Keeper) vintageCtx(ctx context.Context) (types.VintageCtx, error) {
@@ -328,7 +330,8 @@ func (k Keeper) retireDue(ctx context.Context, valoper string, maxEpoch uint64) 
 }
 
 // retireVintage takes vintage m's supply s out of valoper's book at the
-// live rate and books its value V = floor(s x B / S) as a held
+// live rate and books its value V = floor(s x factor x B / S) (factor =
+// book_scale / scale_m) as a held
 // undelegation of epoch (the record's requested, target and outstanding,
 // the book's pending undelegation; an UnbondPayout with no pc), recording
 // the RetiredVintage the vintage's notes withdraw from.

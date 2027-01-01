@@ -452,9 +452,10 @@ func (m *MsgBindHandle) ShieldedAddress() (privacy.ShieldedAddress, bool, error)
 	return a, true, nil
 }
 
-// SighashFields implements PrivateMsg: Bytes(handle), owner_pk,
-// Bytes(ek_pub) (Bytes of nothing, 0 and Bytes of nothing for a release),
-// followed by membership root, nullifier and max_predecessor.
+// SighashFields implements PrivateMsg: Bytes(handle), Fr(diversifier),
+// Bytes(pk_d), Bytes(auth_d) (Bytes of nothing, 0, Bytes of nothing and Bytes
+// of nothing for a release), followed by membership root, nullifier and
+// max_predecessor.
 func (m *MsgBindHandle) SighashFields(address.Codec) ([]fr.Element, error) {
 	a, ok, err := m.ShieldedAddress()
 	if err != nil {
@@ -468,11 +469,14 @@ func (m *MsgBindHandle) SighashFields(address.Codec) ([]fr.Element, error) {
 	if err != nil {
 		return nil, err
 	}
-	var ek []byte
+	var dField fr.Element
+	var pkD, authD []byte
 	if ok {
-		ek = a.EKPub[:]
+		dField = privacy.DiversifierField(a.Diversifier)
+		pkD = a.PkD[:]
+		authD = a.AuthD[:]
 	}
-	return []fr.Element{privacy.Bytes([]byte(m.Handle)), a.OwnerPK, privacy.Bytes(ek), root, nf, privacy.U64(m.MaxPredecessor)}, nil
+	return []fr.Element{privacy.Bytes([]byte(m.Handle)), dField, privacy.Bytes(pkD), privacy.Bytes(authD), root, nf, privacy.U64(m.MaxPredecessor)}, nil
 }
 
 // ValidateBasic checks everything that needs no state: a handle and an
@@ -602,8 +606,8 @@ func (m *MsgMoveHandle) ValidateBasic() error {
 }
 
 // MaxShieldedAddressBytes bounds a shielded address string in a msg (one is
-// 116 characters).
-const MaxShieldedAddressBytes = 128
+// 134 characters).
+const MaxShieldedAddressBytes = 160
 
 // MembershipStatement is what a membership proof must prove, beyond holding a
 // leaf of the identity tree at its root: the chain fixes all of it from the

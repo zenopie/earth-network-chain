@@ -258,9 +258,12 @@ func TestNegatedBaseInflationNeedsAnImpossibleProof(t *testing.T) {
 	anml := privacy.AssetID(types.AnmlDenom)
 	g := orchard.ValueBase(anml)
 	r1, r2 := shieldedtest.Det("forge/rcv", 0), shieldedtest.Det("forge/rcv", 1)
-	out1 := shieldedtest.Note{Owner: shieldedtest.Alice, Denom: types.AnmlDenom, Value: v, Rho: shieldedtest.Det("forge/rho", 0), Rcm: shieldedtest.Det("forge/rcm", 0)}
+	var rseed1, rseed2 [32]byte
+	copy(rseed1[:], privacy.FieldBytes(shieldedtest.Det("forge/rseed", 0)))
+	copy(rseed2[:], privacy.FieldBytes(shieldedtest.Det("forge/rseed", 1)))
+	out1 := shieldedtest.Note{Owner: shieldedtest.Alice, Denom: types.AnmlDenom, Value: v, Rho: shieldedtest.Det("forge/rho", 0), Rseed: rseed1}
 	out2 := out1
-	out2.Rho, out2.Rcm = shieldedtest.Det("forge/rho", 1), shieldedtest.Det("forge/rcm", 1)
+	out2.Rho, out2.Rseed = shieldedtest.Det("forge/rho", 1), rseed2
 	cv1 := orchard.ValueCommit(privacy.AssetID(types.FeeDenom), 0, anml, v, r1) // honest: -v*G + r1*R
 	cv2 := orchard.Add(orchard.Mul(g, orchard.ScalarU64(v)), orchard.Mul(orchard.R, orchard.ScalarFromField(r2)))
 	dummy := func(j uint64) (fr.Element, fr.Element) {
@@ -311,12 +314,13 @@ func TestNegatedBaseInflationNeedsAnImpossibleProof(t *testing.T) {
 	require.NoError(t, ob.CheckBalance(sighash, orchard.CanonicalBase), "bvk cannot see the -G base")
 
 	// 2. The honest action has a proof; the forged one has no witness.
+	gdX, gdY := privacy.XY(privacy.DiversifyBase([privacy.DiversifierBytes]byte{}))
 	pub0 := ob.PublicInputs(0, sighash)
-	toml0 := shieldedtest.ActionToml(shieldedtest.ActionInputs{AkX: akx, AkY: aky, Alpha: a0, NK: shieldedtest.Alice.NK, SAsset: privacy.AssetID(types.FeeDenom),
+	toml0 := shieldedtest.ActionToml(shieldedtest.ActionInputs{AkX: akx, AkY: aky, Alpha: a0, NK: shieldedtest.Alice.NK, RIVK: shieldedtest.Alice.RIVK, SGdX: gdX, SGdY: gdY, SAsset: privacy.AssetID(types.FeeDenom),
 		SRho: rho1, SRcm: rcm1, OAsset: anml, OValue: v, OPC: out1.PC(), Rcv: r1}, pub0)
 	m.Bundle.Actions[0].Proof = f.prover.Prove(t, toml0, pub0)
 	pub1 := ob.PublicInputs(1, sighash)
-	toml1 := shieldedtest.ActionToml(shieldedtest.ActionInputs{AkX: akx, AkY: aky, Alpha: a1, NK: shieldedtest.Alice.NK, SAsset: privacy.AssetID(types.FeeDenom),
+	toml1 := shieldedtest.ActionToml(shieldedtest.ActionInputs{AkX: akx, AkY: aky, Alpha: a1, NK: shieldedtest.Alice.NK, RIVK: shieldedtest.Alice.RIVK, SGdX: gdX, SGdY: gdY, SAsset: privacy.AssetID(types.FeeDenom),
 		SRho: rho2, SRcm: rcm2, OAsset: anml, OValue: v, OPC: out2.PC(), Rcv: r2}, pub1)
 	if shieldedtest.Circuits() != "" {
 		_, err := f.prover.TryProve(toml1, pub1)
@@ -538,7 +542,7 @@ func TestSendRestriction(t *testing.T) {
 	_, _, err = f.k.MintNote(f.ctx, personhood, overInt64, pc, shieldedtest.BlindCT("mint"))
 	require.ErrorIs(t, err, types.ErrInvalidNote)
 	one := privacy.U64(1)
-	_, _, err = f.k.MintOpenNote(f.ctx, personhood, overInt64, one, one, one)
+	_, _, err = f.k.MintOpenNote(f.ctx, personhood, overInt64, shieldedtest.Alice.DefaultAddress(), one, one)
 	require.ErrorIs(t, err, types.ErrInvalidNote)
 	_, _, err = f.k.MintNote(f.ctx, personhood, sdk.NewInt64Coin(types.AnmlDenom, 5), pc, shieldedtest.BlindCT("mint"))
 	require.Error(t, err)

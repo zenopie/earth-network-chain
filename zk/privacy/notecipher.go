@@ -10,61 +10,131 @@ import (
 	"io"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	gfr "github.com/consensys/gnark-crypto/ecc/grumpkin/fr"
 	"golang.org/x/crypto/chacha20poly1305"
-	"golang.org/x/crypto/curve25519"
 	"golang.org/x/crypto/hkdf"
 )
 
-// Note ciphertexts ("earth note v1"). The chain treats a ciphertext as opaque
-// bytes of a fixed length, bound into the signal so a relay cannot swap it;
-// this is the layout every wallet and tool writes:
+// Note ciphertexts (pure Grumpkin DH + ZIP-212 rseed hardening).
 //
-//	ct    = epk (32) || ChaCha20-Poly1305(key, nonce = 12 zero bytes, aad = none, pt)
-//	key   = HKDF-SHA256(ikm = X25519(esk, ek_pub), salt = "earth.note.v1", info = epk || cm)
-//	pt    = 0x01 || asset_id (32) || value (u64 BE) || rho (32) || rcm (32) || memo (64)
+// Every pool note derives both its commitment trapdoor rcm and its ephemeral
+// Grumpkin DH secret esk from a single 32-byte rseed carried in the plaintext:
 //
-// 217 bytes for every note. esk is a fresh X25519 key per note, so the fixed
-// nonce never repeats under one key; cm (the note's commitment, which the
-// chain publishes beside the ciphertext) in info binds the ciphertext to its
-// note, so a ciphertext cannot be replayed onto another output. The recipient
-// opens it with ek (the secret behind ek_pub) and the cm at that position;
-// pc is then recomputed from owner_pk, rho and rcm and cm checked, so a note
-// is only accepted if it is really the one in the tree.
+//	rcm = FrFromWideBytes(HKDF-SHA256(rseed, "earth.rcm.v2", FieldBytes(rho), 64))
+//	esk = ScalarFromWideBytes(HKDF-SHA256(rseed, "earth.esk.v2", d || FieldBytes(rho), 64)) (1 if 0)
+//	epk = CompressPoint([esk] * g_d)
+//	shared = CompressPoint([esk] * pk_d) == CompressPoint([ivk] * epk_pt)
+//
+// Recipients trial-decrypt in O(1) using only ivk (one Grumpkin scalar mul per
+// note, zero address lookup table), then enforce BOTH ZIP-212 epk consistency
+// (CompressPoint([esk] * g_d) == epk) and note commitment equality before
+// accepting a note.
 
 const (
-	// NoteVersion is the plaintext's leading byte.
-	NoteVersion byte = 0x01
-	// NoteMemoBytes is the fixed memo length (zero padded).
-	NoteMemoBytes = 64
-	// NotePlaintextBytes is 1 + 32 + 8 + 32 + 32 + 64.
-	NotePlaintextBytes = 1 + 32 + 8 + 32 + 32 + NoteMemoBytes
-	// NoteCiphertextBytes is epk + plaintext + the Poly1305 tag.
+	// NoteVersion is the bundle output plaintext's leading byte.
+	NoteVersion byte = 0x02
+	// NoteMemoBytes is the Zcash ZIP-302 standard fixed memo length (512 bytes, zero padded).
+	NoteMemoBytes = 512
+	// NotePlaintextBytes is 1 + 11 (d) + 32 (asset) + 8 (value) + 32 (rho) + 32 (rseed) + 512 (memo) = 628.
+	NotePlaintextBytes = 1 + DiversifierBytes + 32 + 8 + 32 + 32 + NoteMemoBytes
+	// NoteCiphertextBytes is epk (32) + plaintext (628) + Poly1305 tag (16) = 676.
 	NoteCiphertextBytes = 32 + NotePlaintextBytes + chacha20poly1305.Overhead
+
+	// BlindNoteVersion is the value-blind plaintext's leading byte.
+	BlindNoteVersion byte = 0x03
+	// BlindNotePlaintextBytes is 1 + 11 (d) + 32 (rho) + 32 (rseed) + 512 (memo) = 588.
+	BlindNotePlaintextBytes = 1 + DiversifierBytes + 32 + 32 + NoteMemoBytes
+	// BlindNoteCiphertextBytes is epk (32) + plaintext (588) + Poly1305 tag (16) = 636.
+	BlindNoteCiphertextBytes = 32 + BlindNotePlaintextBytes + chacha20poly1305.Overhead
+
+	// StakeNoteVersion is the wallet stake plaintext's leading byte.
+	StakeNoteVersion byte = 0x04
+	// WalletStakePlaintextBytes is 1 + 32 + 8 + 32 + 32 + 32 + 8 + 8 = 153.
+	WalletStakePlaintextBytes = 1 + 32 + 8 + 32 + 32 + 32 + 8 + 8
+	// WalletStakeCiphertextBytes is epk (32) + plaintext (153) + Poly1305 tag (16) = 201.
+	WalletStakeCiphertextBytes = 32 + WalletStakePlaintextBytes + chacha20poly1305.Overhead
+
+	// OutPlaintextBytes is CompressPoint(pk_d) (32) + CompressPoint(auth_d) (32) + BigEndian32(esk) (32) = 96.
+	OutPlaintextBytes = 32 + 32 + 32
+	// OutCiphertextBytes is OutPlaintextBytes + Poly1305 tag = 112.
+	OutCiphertextBytes = OutPlaintextBytes + chacha20poly1305.Overhead
 )
 
-var noteSalt = []byte("earth.note.v1")
+var (
+	rcmSalt       = []byte("earth.rcm.v2")
+	eskSalt       = []byte("earth.esk.v2")
+	noteSalt      = []byte("earth.note.v2")
+	blindNoteSalt = []byte("earth.blind.v2")
+	stakeNoteSalt = []byte("earth.stake.v3")
+	outSalt       = []byte("earth.out.v2")
+)
 
-// NotePlaintext is a note's opening as its recipient needs it.
-type NotePlaintext struct {
-	AssetID fr.Element // AssetID(denom)
-	Value   uint64
-	Rho     fr.Element
-	Rcm     fr.Element
-	Memo    [NoteMemoBytes]byte
+func hkdfExpand(ikm, salt, info []byte, n int) ([]byte, error) {
+	out := make([]byte, n)
+	if _, err := io.ReadFull(hkdf.New(sha256.New, ikm, salt, info), out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
-// CM is the commitment of this note for owner ownerPK.
-func (n NotePlaintext) CM(ownerPK fr.Element) fr.Element {
-	return H(TagCM, n.AssetID, U64(n.Value), PC(ownerPK, n.Rho, n.Rcm))
+// DeriveRcm derives the note commitment randomness rcm from (rseed, rho):
+// FrFromWideBytes(HKDF-SHA256(rseed, "earth.rcm.v2", FieldBytes(rho), 64)).
+func DeriveRcm(rseed [32]byte, rho fr.Element) fr.Element {
+	wide, err := hkdfExpand(rseed[:], rcmSalt, FieldBytes(rho), 64)
+	if err != nil {
+		panic(err)
+	}
+	return FrFromWideBytes(wide)
+}
+
+// DeriveEsk derives the non-zero ephemeral Grumpkin DH secret esk from (rseed, d, rho):
+// ScalarFromWideBytes(HKDF-SHA256(rseed, "earth.esk.v2", d || FieldBytes(rho), 64)) (1 if 0).
+func DeriveEsk(rseed [32]byte, d [DiversifierBytes]byte, rho fr.Element) gfr.Element {
+	info := make([]byte, 0, DiversifierBytes+32)
+	info = append(info, d[:]...)
+	info = append(info, FieldBytes(rho)...)
+	wide, err := hkdfExpand(rseed[:], eskSalt, info, 64)
+	if err != nil {
+		panic(err)
+	}
+	s := ScalarFromWideBytes(wide)
+	if s.IsZero() {
+		s.SetOne()
+	}
+	return s
+}
+
+// ---- Bundle output ciphertext ("earth.note.v2", 676 bytes) ------------------
+
+// NotePlaintext is a diversified pool note's opening.
+type NotePlaintext struct {
+	Diversifier [DiversifierBytes]byte
+	AssetID     fr.Element // AssetID(denom)
+	Value       uint64
+	Rho         fr.Element
+	Rseed       [32]byte
+	Memo        [NoteMemoBytes]byte
+}
+
+// Rcm derives the note's commitment randomness from Rseed and Rho.
+func (n NotePlaintext) Rcm() fr.Element { return DeriveRcm(n.Rseed, n.Rho) }
+
+// Esk derives the note's ephemeral DH scalar from Rseed, Diversifier, and Rho.
+func (n NotePlaintext) Esk() gfr.Element { return DeriveEsk(n.Rseed, n.Diversifier, n.Rho) }
+
+// CM is the commitment of this note for diversified owner commitment dpk.
+func (n NotePlaintext) CM(dpk fr.Element) fr.Element {
+	return CM(n.AssetID, n.Value, PC(dpk, n.Rho, n.Rcm()))
 }
 
 func (n NotePlaintext) bytes() []byte {
 	b := make([]byte, 0, NotePlaintextBytes)
 	b = append(b, NoteVersion)
+	b = append(b, n.Diversifier[:]...)
 	b = append(b, FieldBytes(n.AssetID)...)
 	b = binary.BigEndian.AppendUint64(b, n.Value)
 	b = append(b, FieldBytes(n.Rho)...)
-	b = append(b, FieldBytes(n.Rcm)...)
+	b = append(b, n.Rseed[:]...)
 	return append(b, n.Memo[:]...)
 }
 
@@ -73,81 +143,99 @@ func parseNotePlaintext(b []byte) (NotePlaintext, error) {
 	if len(b) != NotePlaintextBytes || b[0] != NoteVersion {
 		return n, errors.New("note: unknown plaintext version or length")
 	}
+	copy(n.Diversifier[:], b[1:12])
 	var err error
-	if n.AssetID, err = FieldFromBytes(b[1:33]); err != nil {
+	if n.AssetID, err = FieldFromBytes(b[12:44]); err != nil {
 		return n, err
 	}
-	n.Value = binary.BigEndian.Uint64(b[33:41])
-	if n.Rho, err = FieldFromBytes(b[41:73]); err != nil {
+	n.Value = binary.BigEndian.Uint64(b[44:52])
+	if n.Rho, err = FieldFromBytes(b[52:84]); err != nil {
 		return n, err
 	}
-	if n.Rcm, err = FieldFromBytes(b[73:105]); err != nil {
-		return n, err
-	}
-	copy(n.Memo[:], b[105:])
+	copy(n.Rseed[:], b[84:116])
+	copy(n.Memo[:], b[116:116+NoteMemoBytes])
 	return n, nil
 }
 
-func noteKey(shared, epk []byte, cm fr.Element) ([]byte, error) {
-	info := append(append([]byte{}, epk...), FieldBytes(cm)...)
-	key := make([]byte, chacha20poly1305.KeySize)
-	if _, err := io.ReadFull(hkdf.New(sha256.New, shared, noteSalt, info), key); err != nil {
+func noteAEAD(salt, shared, epk []byte, cm *fr.Element) (cipher.AEAD, error) {
+	var info []byte
+	if cm != nil {
+		info = make([]byte, 0, 64)
+		info = append(info, epk...)
+		info = append(info, FieldBytes(*cm)...)
+	} else {
+		info = epk
+	}
+	key, err := hkdfExpand(shared, salt, info, chacha20poly1305.KeySize)
+	if err != nil {
 		return nil, err
 	}
-	return key, nil
+	return chacha20poly1305.New(key)
 }
 
-// EKPub is the X25519 public key of the encryption secret ek.
-func EKPub(ek [32]byte) ([32]byte, error) {
-	var out [32]byte
-	pub, err := curve25519.X25519(ek[:], curve25519.Basepoint)
-	if err != nil {
-		return out, err
+// EncryptNote encrypts n (whose commitment is cm) to the diversified address to.
+// n.Diversifier must equal to.Diversifier; esk is derived from (n.Rseed, d, n.Rho).
+func EncryptNote(n NotePlaintext, cm fr.Element, to ShieldedAddress) ([]byte, error) {
+	if n.Diversifier != to.Diversifier {
+		return nil, errors.New("note: plaintext diversifier does not match recipient address")
 	}
-	copy(out[:], pub)
-	return out, nil
+	pkD, err := DecompressPoint(to.PkD[:])
+	if err != nil {
+		return nil, fmt.Errorf("note: recipient pk_d: %w", err)
+	}
+	gD := DiversifyBase(to.Diversifier)
+	esk := n.Esk()
+	epk, err := CompressPoint(Mul(gD, esk))
+	if err != nil {
+		return nil, err
+	}
+	shared, err := CompressPoint(Mul(pkD, esk))
+	if err != nil {
+		return nil, err
+	}
+	aead, err := noteAEAD(noteSalt, shared[:], epk[:], &cm)
+	if err != nil {
+		return nil, err
+	}
+	return aead.Seal(epk[:], make([]byte, chacha20poly1305.NonceSize), n.bytes(), nil), nil
 }
 
-// EncryptNote encrypts n, whose commitment is cm, to ekPub with the ephemeral
-// secret esk (32 random bytes; deterministic only in fixtures).
-func EncryptNote(n NotePlaintext, cm fr.Element, ekPub [32]byte, esk [32]byte) ([]byte, error) {
-	epk, err := curve25519.X25519(esk[:], curve25519.Basepoint)
+// DummyNoteCiphertext produces a 676-byte ciphertext indistinguishable from a
+// real bundle output ciphertext, using epk = CompressPoint([esk] * G_SPEND).
+func DummyNoteCiphertext(esk gfr.Element, key [32]byte) ([]byte, error) {
+	if esk.IsZero() {
+		return nil, errors.New("note: zero dummy esk")
+	}
+	epk, err := CompressPoint(Mul(GSpend, esk))
 	if err != nil {
 		return nil, err
 	}
-	shared, err := curve25519.X25519(esk[:], ekPub[:])
-	if err != nil {
-		return nil, fmt.Errorf("note: %w", err) // a low-order ek_pub
-	}
-	key, err := noteKey(shared, epk, cm)
+	aead, err := chacha20poly1305.New(key[:])
 	if err != nil {
 		return nil, err
 	}
-	aead, err := chacha20poly1305.New(key)
-	if err != nil {
-		return nil, err
-	}
-	return aead.Seal(epk, make([]byte, chacha20poly1305.NonceSize), n.bytes(), nil), nil
+	return aead.Seal(epk[:], make([]byte, chacha20poly1305.NonceSize), make([]byte, NotePlaintextBytes), nil), nil
 }
 
-// DecryptNote opens ct with the encryption secret ek, for the note whose
-// commitment is cm. An error means the note is not ours (or is malformed);
-// callers trial-decrypting every output just skip it. The caller must still
-// check n.CM(owner_pk) == cm before trusting the opening.
-func DecryptNote(ct []byte, cm fr.Element, ek [32]byte) (NotePlaintext, error) {
+// DecryptNote opens a 676-byte bundle output ciphertext in O(1) using only ivk,
+// enforcing ZIP-212 epk consistency (CompressPoint([esk] * g_d) == epk) AND
+// commitment equality (CM == cm) before returning the opening.
+func DecryptNote(ct []byte, cm fr.Element, ivk fr.Element) (NotePlaintext, error) {
 	if len(ct) != NoteCiphertextBytes {
 		return NotePlaintext{}, errors.New("note: wrong ciphertext length")
 	}
-	epk := ct[:32]
-	shared, err := curve25519.X25519(ek[:], epk)
-	if err != nil {
-		return NotePlaintext{}, fmt.Errorf("note: %w", err)
+	if ivk.IsZero() {
+		return NotePlaintext{}, ErrZeroIVK
 	}
-	key, err := noteKey(shared, epk, cm)
+	epkPt, err := DecompressPoint(ct[:32])
+	if err != nil {
+		return NotePlaintext{}, errors.New("note: bad epk")
+	}
+	shared, err := CompressPoint(Mul(epkPt, ScalarFromField(ivk)))
 	if err != nil {
 		return NotePlaintext{}, err
 	}
-	aead, err := chacha20poly1305.New(key)
+	aead, err := noteAEAD(noteSalt, shared[:], ct[:32], &cm)
 	if err != nil {
 		return NotePlaintext{}, err
 	}
@@ -155,167 +243,248 @@ func DecryptNote(ct []byte, cm fr.Element, ek [32]byte) (NotePlaintext, error) {
 	if err != nil {
 		return NotePlaintext{}, errors.New("note: not ours")
 	}
-	return parseNotePlaintext(pt)
+	n, err := parseNotePlaintext(pt)
+	if err != nil {
+		return NotePlaintext{}, err
+	}
+	gD := DiversifyBase(n.Diversifier)
+	wantEpk, err := CompressPoint(Mul(gD, n.Esk()))
+	if err != nil || !bytes.Equal(wantEpk[:], ct[:32]) {
+		return NotePlaintext{}, errors.New("note: epk mismatch (ZIP-212 check failed)")
+	}
+	pkD, err := DiversifyPK(gD, ivk)
+	if err != nil {
+		return NotePlaintext{}, err
+	}
+	gx, gy := XY(gD)
+	px, py := XY(pkD)
+	dpk := DiversifiedOwnerPK(gx, gy, px, py)
+	if n.CM(dpk) != cm {
+		return NotePlaintext{}, errors.New("note: commitment mismatch")
+	}
+	return n, nil
 }
 
-// ---- v2: value-blind ("earth note v2") ---------------------------------------
-//
-// A v1 ciphertext needs the note's cm, so its value, when it is made. Notes
-// whose value the chain decides when the msg runs cannot have one: a dex
-// swap's output (MsgBuyAnml, MsgNoteSwap), an LP withdrawal priced at
-// maturity, an undelegation payout priced at maturity. For those the sender encrypts only
-// the secrets the recipient cannot learn from the chain:
-//
-//	ct    = epk (32) || ChaCha20-Poly1305(key, nonce = 12 zero bytes, aad = none, pt)
-//	key   = HKDF-SHA256(ikm = X25519(esk, ek_pub), salt = "earth.note.v2", info = epk)
-//	pt    = 0x02 || rho (32) || rcm (32) || memo (64)
-//
-// 177 bytes; the length alone tells v1 (217) from v2. The asset and value are
-// what the chain publishes for that note (the mint/shield event's amount at
-// the note's position). The recipient opens ct, recomputes
-// pc = PC(owner_pk, rho, rcm) and cm = CM(AssetID(denom), value, pc), and
-// accepts the note only if cm equals the commitment in the tree. info cannot
-// bind cm (the sender does not know it), so binding a v2 ciphertext to its
-// note is exactly that cm check: a v2 ciphertext replayed onto another output
-// opens but names a pc whose cm does not match, and is dropped. esk is fresh
-// per note, so the fixed nonce never repeats under one key.
+// ---- Value-blind ciphertext ("earth.blind.v2", 636 bytes) -------------------
 
-const (
-	// BlindNoteVersion is the v2 plaintext's leading byte.
-	BlindNoteVersion byte = 0x02
-	// BlindNotePlaintextBytes is 1 + 32 + 32 + 64.
-	BlindNotePlaintextBytes = 1 + 32 + 32 + NoteMemoBytes
-	// BlindNoteCiphertextBytes is epk + plaintext + the Poly1305 tag.
-	BlindNoteCiphertextBytes = 32 + BlindNotePlaintextBytes + chacha20poly1305.Overhead
-)
-
-var blindNoteSalt = []byte("earth.note.v2")
-
-// BlindNote is a v2 opening: the note's secrets without its asset or value.
+// BlindNote is a value-blind note opening (without asset or value, which the
+// chain supplies when minting).
 type BlindNote struct {
-	Rho  fr.Element
-	Rcm  fr.Element
-	Memo [NoteMemoBytes]byte
+	Diversifier [DiversifierBytes]byte
+	Rho         fr.Element
+	Rseed       [32]byte
+	Memo        [NoteMemoBytes]byte
 }
 
-// PC is the note's owner commitment for ownerPK.
-func (n BlindNote) PC(ownerPK fr.Element) fr.Element { return PC(ownerPK, n.Rho, n.Rcm) }
+// Rcm derives the note's commitment randomness from Rseed and Rho.
+func (n BlindNote) Rcm() fr.Element { return DeriveRcm(n.Rseed, n.Rho) }
+
+// Esk derives the note's ephemeral DH scalar from Rseed, Diversifier, and Rho.
+func (n BlindNote) Esk() gfr.Element { return DeriveEsk(n.Rseed, n.Diversifier, n.Rho) }
+
+// PC is the note's owner commitment for diversified owner commitment dpk.
+func (n BlindNote) PC(dpk fr.Element) fr.Element { return PC(dpk, n.Rho, n.Rcm()) }
 
 func (n BlindNote) bytes() []byte {
 	b := make([]byte, 0, BlindNotePlaintextBytes)
 	b = append(b, BlindNoteVersion)
+	b = append(b, n.Diversifier[:]...)
 	b = append(b, FieldBytes(n.Rho)...)
-	b = append(b, FieldBytes(n.Rcm)...)
+	b = append(b, n.Rseed[:]...)
 	return append(b, n.Memo[:]...)
 }
 
-func blindAEAD(salt, shared, epk []byte) (cipher.AEAD, error) {
-	key := make([]byte, chacha20poly1305.KeySize)
-	if _, err := io.ReadFull(hkdf.New(sha256.New, shared, salt, epk), key); err != nil {
-		return nil, err
-	}
-	return chacha20poly1305.New(key)
-}
-
-// EncryptBlindNote encrypts n's secrets to ekPub with the ephemeral secret esk
-// (32 random bytes; deterministic only in fixtures).
-func EncryptBlindNote(n BlindNote, ekPub [32]byte, esk [32]byte) ([]byte, error) {
-	return encryptBlind(blindNoteSalt, n.bytes(), ekPub, esk)
-}
-
-func encryptBlind(salt, pt []byte, ekPub [32]byte, esk [32]byte) ([]byte, error) {
-	epk, err := curve25519.X25519(esk[:], curve25519.Basepoint)
-	if err != nil {
-		return nil, err
-	}
-	shared, err := curve25519.X25519(esk[:], ekPub[:])
-	if err != nil {
-		return nil, fmt.Errorf("note: %w", err) // a low-order ek_pub
-	}
-	aead, err := blindAEAD(salt, shared, epk)
-	if err != nil {
-		return nil, err
-	}
-	return aead.Seal(epk, make([]byte, chacha20poly1305.NonceSize), pt, nil), nil
-}
-
-// DecryptBlindNote opens a v2 ciphertext with the encryption secret ek. An
-// error means the note is not ours (or is malformed). The caller must still
-// check CM(asset, value, n.PC(owner_pk)) == cm with the asset and value the
-// chain published for the note before trusting the opening.
-func DecryptBlindNote(ct []byte, ek [32]byte) (BlindNote, error) {
-	return decryptBlind(blindNoteSalt, BlindNoteVersion, ct, ek)
-}
-
-func decryptBlind(salt []byte, version byte, ct []byte, ek [32]byte) (BlindNote, error) {
+func parseBlindNotePlaintext(b []byte) (BlindNote, error) {
 	var n BlindNote
-	if len(ct) != BlindNoteCiphertextBytes {
-		return n, errors.New("note: wrong ciphertext length")
+	if len(b) != BlindNotePlaintextBytes || b[0] != BlindNoteVersion {
+		return n, errors.New("blind note: unknown plaintext version or length")
 	}
-	epk := ct[:32]
-	shared, err := curve25519.X25519(ek[:], epk)
-	if err != nil {
-		return n, fmt.Errorf("note: %w", err)
-	}
-	aead, err := blindAEAD(salt, shared, epk)
-	if err != nil {
+	copy(n.Diversifier[:], b[1:12])
+	var err error
+	if n.Rho, err = FieldFromBytes(b[12:44]); err != nil {
 		return n, err
 	}
-	pt, err := aead.Open(nil, make([]byte, chacha20poly1305.NonceSize), ct[32:], nil)
-	if err != nil {
-		return n, errors.New("note: not ours")
-	}
-	if len(pt) != BlindNotePlaintextBytes || pt[0] != version {
-		return n, errors.New("note: unknown plaintext version or length")
-	}
-	if n.Rho, err = FieldFromBytes(pt[1:33]); err != nil {
-		return n, err
-	}
-	if n.Rcm, err = FieldFromBytes(pt[33:65]); err != nil {
-		return n, err
-	}
-	copy(n.Memo[:], pt[65:])
+	copy(n.Rseed[:], b[44:76])
+	copy(n.Memo[:], b[76:76+NoteMemoBytes])
 	return n, nil
 }
 
-// ---- wallet stake ciphertext -----------------------------------------------
-//
-// The chain mints no stake note (ORCHARD_DESIGN.md 8.1, 12.1): every stake
-// note is a stake proof's output and carries the wallet's own ciphertext of
-// it, for the owner's other devices, in one length the chain checks:
-//
-//	ct = epk (32) || AEAD(0x04 || asset_id (32) || amount u64 || rho (32) ||
-//	     rcm (32) || move_key (32) || move_time u64 || exposed u64) || tag (16)
-//
-// 201 bytes; the label fields are zero for an unlabelled note, so a note's
-// ciphertext does not say whether it holds a redelegation's exposure. The
-// wallet defines the AEAD (wallet stake note v2); the chain only checks the
-// length.
+// EncryptBlindNote encrypts n's secrets to the diversified address to.
+func EncryptBlindNote(n BlindNote, to ShieldedAddress) ([]byte, error) {
+	if n.Diversifier != to.Diversifier {
+		return nil, errors.New("blind note: plaintext diversifier does not match recipient address")
+	}
+	pkD, err := DecompressPoint(to.PkD[:])
+	if err != nil {
+		return nil, fmt.Errorf("blind note: recipient pk_d: %w", err)
+	}
+	gD := DiversifyBase(to.Diversifier)
+	esk := n.Esk()
+	epk, err := CompressPoint(Mul(gD, esk))
+	if err != nil {
+		return nil, err
+	}
+	shared, err := CompressPoint(Mul(pkD, esk))
+	if err != nil {
+		return nil, err
+	}
+	aead, err := noteAEAD(blindNoteSalt, shared[:], epk[:], nil)
+	if err != nil {
+		return nil, err
+	}
+	return aead.Seal(epk[:], make([]byte, chacha20poly1305.NonceSize), n.bytes(), nil), nil
+}
 
-// WalletStakeCiphertextBytes is the length of every stake proof output's
-// ciphertext: 32 + 1 + 32 + 8 + 32 + 32 + 32 + 8 + 8 + 16.
-const WalletStakeCiphertextBytes = 32 + 1 + 32 + 8 + 32 + 32 + 32 + 8 + 8 + 16
+// DecryptBlindNote opens a 636-byte value-blind ciphertext in O(1) using only
+// ivk, enforcing ZIP-212 epk consistency (CompressPoint([esk] * g_d) == epk).
+// Callers must still verify CM(asset, value, n.PC(dpk)) == cm against the
+// asset, value, and commitment published by the chain.
+func DecryptBlindNote(ct []byte, ivk fr.Element) (BlindNote, error) {
+	if len(ct) != BlindNoteCiphertextBytes {
+		return BlindNote{}, errors.New("blind note: wrong ciphertext length")
+	}
+	if ivk.IsZero() {
+		return BlindNote{}, ErrZeroIVK
+	}
+	epkPt, err := DecompressPoint(ct[:32])
+	if err != nil {
+		return BlindNote{}, errors.New("blind note: bad epk")
+	}
+	shared, err := CompressPoint(Mul(epkPt, ScalarFromField(ivk)))
+	if err != nil {
+		return BlindNote{}, err
+	}
+	aead, err := noteAEAD(blindNoteSalt, shared[:], ct[:32], nil)
+	if err != nil {
+		return BlindNote{}, err
+	}
+	pt, err := aead.Open(nil, make([]byte, chacha20poly1305.NonceSize), ct[32:], nil)
+	if err != nil {
+		return BlindNote{}, errors.New("blind note: not ours")
+	}
+	n, err := parseBlindNotePlaintext(pt)
+	if err != nil {
+		return BlindNote{}, err
+	}
+	gD := DiversifyBase(n.Diversifier)
+	wantEpk, err := CompressPoint(Mul(gD, n.Esk()))
+	if err != nil || !bytes.Equal(wantEpk[:], ct[:32]) {
+		return BlindNote{}, errors.New("blind note: epk mismatch (ZIP-212 check failed)")
+	}
+	return n, nil
+}
 
-// ---- Outgoing viewing ciphertext ("earth.out.v1") ---------------------------
-//
-// Each bundle action carries an 80-byte out_ciphertext encrypted under the
-// sender's ovk so an OVK/FVK holder can recover sent outputs (recipient,
-// amount, asset, memo) from chain data alone:
-//
-//	key = HKDF-SHA256(ikm = ovk (32), salt = "earth.out.v1", info = cm (32) || cv (64) || epk (32))
-//	pt  = recipient_ek_pub (32) || esk (32)
-//	out_ciphertext = ChaCha20-Poly1305(key, nonce = 12 zero bytes, aad = none, pt)
-//
-// Dummy outputs carry 80 random bytes (indistinguishable).
+// ---- Wallet stake ciphertext ("earth.stake.v3", 201 bytes) ------------------
 
-const (
-	// OutPlaintextBytes is recipient_ek_pub (32) + esk (32).
-	OutPlaintextBytes = 32 + 32
-	// OutCiphertextBytes is OutPlaintextBytes + Poly1305 tag = 80 bytes.
-	OutCiphertextBytes = OutPlaintextBytes + chacha20poly1305.Overhead
-)
+// StakeNotePlaintext is a wallet-encrypted stake note opening.
+type StakeNotePlaintext struct {
+	AssetID  fr.Element
+	Amount   uint64
+	Rho      fr.Element
+	Rcm      fr.Element
+	MoveKey  fr.Element
+	MoveTime uint64
+	Exposed  uint64
+}
 
-var outSalt = []byte("earth.out.v1")
+// CM computes the stake note commitment for ownerPK.
+func (n StakeNotePlaintext) CM(ownerPK fr.Element) fr.Element {
+	var label fr.Element
+	if !n.MoveKey.IsZero() || n.MoveTime != 0 || n.Exposed != 0 {
+		label = StakeLabel(n.MoveKey, n.MoveTime, n.Exposed)
+	}
+	return StakeCM(n.AssetID, n.Amount, StakePC(ownerPK, n.Rho, n.Rcm), label)
+}
+
+func (n StakeNotePlaintext) bytes() []byte {
+	b := make([]byte, 0, WalletStakePlaintextBytes)
+	b = append(b, StakeNoteVersion)
+	b = append(b, FieldBytes(n.AssetID)...)
+	b = binary.BigEndian.AppendUint64(b, n.Amount)
+	b = append(b, FieldBytes(n.Rho)...)
+	b = append(b, FieldBytes(n.Rcm)...)
+	b = append(b, FieldBytes(n.MoveKey)...)
+	b = binary.BigEndian.AppendUint64(b, n.MoveTime)
+	return binary.BigEndian.AppendUint64(b, n.Exposed)
+}
+
+func parseStakeNotePlaintext(b []byte) (StakeNotePlaintext, error) {
+	var n StakeNotePlaintext
+	if len(b) != WalletStakePlaintextBytes || b[0] != StakeNoteVersion {
+		return n, errors.New("stake note: unknown plaintext version or length")
+	}
+	var err error
+	if n.AssetID, err = FieldFromBytes(b[1:33]); err != nil {
+		return n, err
+	}
+	n.Amount = binary.BigEndian.Uint64(b[33:41])
+	if n.Rho, err = FieldFromBytes(b[41:73]); err != nil {
+		return n, err
+	}
+	if n.Rcm, err = FieldFromBytes(b[73:105]); err != nil {
+		return n, err
+	}
+	if n.MoveKey, err = FieldFromBytes(b[105:137]); err != nil {
+		return n, err
+	}
+	n.MoveTime = binary.BigEndian.Uint64(b[137:145])
+	n.Exposed = binary.BigEndian.Uint64(b[145:153])
+	return n, nil
+}
+
+// EncryptStakeNote encrypts a stake note to pkStake = [ivk] * G_STAKE using
+// ephemeral scalar esk under "earth.stake.v3" (201 bytes).
+func EncryptStakeNote(n StakeNotePlaintext, cm fr.Element, pkStake Point, esk gfr.Element) ([]byte, error) {
+	if esk.IsZero() {
+		return nil, errors.New("stake note: zero esk")
+	}
+	if pkStake.IsInfinity() || !pkStake.IsOnCurve() {
+		return nil, ErrNotOnCurve
+	}
+	epk, err := CompressPoint(Mul(GStake, esk))
+	if err != nil {
+		return nil, err
+	}
+	shared, err := CompressPoint(Mul(pkStake, esk))
+	if err != nil {
+		return nil, err
+	}
+	aead, err := noteAEAD(stakeNoteSalt, shared[:], epk[:], &cm)
+	if err != nil {
+		return nil, err
+	}
+	return aead.Seal(epk[:], make([]byte, chacha20poly1305.NonceSize), n.bytes(), nil), nil
+}
+
+// DecryptStakeNote opens a 201-byte wallet stake ciphertext under ivk.
+// Callers with ownerPK must still verify n.CM(ownerPK) == cm.
+func DecryptStakeNote(ct []byte, cm fr.Element, ivk fr.Element) (StakeNotePlaintext, error) {
+	if len(ct) != WalletStakeCiphertextBytes {
+		return StakeNotePlaintext{}, errors.New("stake note: wrong ciphertext length")
+	}
+	if ivk.IsZero() {
+		return StakeNotePlaintext{}, ErrZeroIVK
+	}
+	epkPt, err := DecompressPoint(ct[:32])
+	if err != nil {
+		return StakeNotePlaintext{}, errors.New("stake note: bad epk")
+	}
+	shared, err := CompressPoint(Mul(epkPt, ScalarFromField(ivk)))
+	if err != nil {
+		return StakeNotePlaintext{}, err
+	}
+	aead, err := noteAEAD(stakeNoteSalt, shared[:], ct[:32], &cm)
+	if err != nil {
+		return StakeNotePlaintext{}, err
+	}
+	pt, err := aead.Open(nil, make([]byte, chacha20poly1305.NonceSize), ct[32:], nil)
+	if err != nil {
+		return StakeNotePlaintext{}, errors.New("stake note: not ours")
+	}
+	return parseStakeNotePlaintext(pt)
+}
+
+// ---- Outgoing viewing ciphertext ("earth.out.v2", 112 bytes) ----------------
 
 func outKey(ovk [32]byte, cm fr.Element, cvBytes []byte, epk []byte) ([]byte, error) {
 	if len(cvBytes) != 64 || len(epk) != 32 {
@@ -325,16 +494,21 @@ func outKey(ovk [32]byte, cm fr.Element, cvBytes []byte, epk []byte) ([]byte, er
 	info = append(info, FieldBytes(cm)...)
 	info = append(info, cvBytes...)
 	info = append(info, epk...)
-	key := make([]byte, chacha20poly1305.KeySize)
-	if _, err := io.ReadFull(hkdf.New(sha256.New, ovk[:], outSalt, info), key); err != nil {
-		return nil, err
-	}
-	return key, nil
+	return hkdfExpand(ovk[:], outSalt, info, chacha20poly1305.KeySize)
 }
 
-// EncryptOutCiphertext encrypts (recipientEKPub || esk) under ovk bound to
-// (cm, cv, epk).
-func EncryptOutCiphertext(ovk, recipientEKPub, esk [32]byte, cm fr.Element, cvBytes []byte, epk []byte) ([]byte, error) {
+// EncryptOutCiphertext encrypts (CompressPoint(pk_d) || CompressPoint(auth_d) || BigEndian32(esk))
+// under ovk bound to (cm, cv, epk).
+func EncryptOutCiphertext(ovk [32]byte, recipientPkD, recipientAuthD [32]byte, esk gfr.Element, cm fr.Element, cvBytes []byte, epk []byte) ([]byte, error) {
+	if _, err := DecompressPoint(recipientPkD[:]); err != nil {
+		return nil, fmt.Errorf("out_ciphertext: recipient pk_d: %w", err)
+	}
+	if _, err := DecompressPoint(recipientAuthD[:]); err != nil {
+		return nil, fmt.Errorf("out_ciphertext: recipient auth_d: %w", err)
+	}
+	if esk.IsZero() {
+		return nil, errors.New("out_ciphertext: zero esk")
+	}
 	key, err := outKey(ovk, cm, cvBytes, epk)
 	if err != nil {
 		return nil, err
@@ -343,65 +517,93 @@ func EncryptOutCiphertext(ovk, recipientEKPub, esk [32]byte, cm fr.Element, cvBy
 	if err != nil {
 		return nil, err
 	}
+	eskBytes := esk.Bytes()
 	pt := make([]byte, 0, OutPlaintextBytes)
-	pt = append(pt, recipientEKPub[:]...)
-	pt = append(pt, esk[:]...)
+	pt = append(pt, recipientPkD[:]...)
+	pt = append(pt, recipientAuthD[:]...)
+	pt = append(pt, eskBytes[:]...)
 	return aead.Seal(nil, make([]byte, chacha20poly1305.NonceSize), pt, nil), nil
 }
 
-// DecryptOutCiphertext opens an 80-byte out_ciphertext under ovk.
-func DecryptOutCiphertext(ovk [32]byte, outCt []byte, cm fr.Element, cvBytes []byte, epk []byte) (recipientEKPub [32]byte, esk [32]byte, err error) {
+// DecryptOutCiphertext opens a 112-byte out_ciphertext under ovk.
+func DecryptOutCiphertext(ovk [32]byte, outCt []byte, cm fr.Element, cvBytes []byte, epk []byte) (recipientPkD, recipientAuthD [32]byte, esk gfr.Element, err error) {
 	if len(outCt) != OutCiphertextBytes {
-		return recipientEKPub, esk, errors.New("out_ciphertext: wrong length")
+		return recipientPkD, recipientAuthD, esk, errors.New("out_ciphertext: wrong length")
 	}
 	key, err := outKey(ovk, cm, cvBytes, epk)
 	if err != nil {
-		return recipientEKPub, esk, err
+		return recipientPkD, recipientAuthD, esk, err
 	}
 	aead, err := chacha20poly1305.New(key)
 	if err != nil {
-		return recipientEKPub, esk, err
+		return recipientPkD, recipientAuthD, esk, err
 	}
 	pt, err := aead.Open(nil, make([]byte, chacha20poly1305.NonceSize), outCt, nil)
 	if err != nil || len(pt) != OutPlaintextBytes {
-		return recipientEKPub, esk, errors.New("out_ciphertext: not ours")
+		return recipientPkD, recipientAuthD, esk, errors.New("out_ciphertext: not ours")
 	}
-	copy(recipientEKPub[:], pt[:32])
-	copy(esk[:], pt[32:64])
-	return recipientEKPub, esk, nil
+	if _, err := DecompressPoint(pt[:32]); err != nil {
+		return recipientPkD, recipientAuthD, esk, errors.New("out_ciphertext: invalid recipient pk_d")
+	}
+	if _, err := DecompressPoint(pt[32:64]); err != nil {
+		return recipientPkD, recipientAuthD, esk, errors.New("out_ciphertext: invalid recipient auth_d")
+	}
+	if err := esk.SetBytesCanonical(pt[64:96]); err != nil || esk.IsZero() {
+		return recipientPkD, recipientAuthD, esk, errors.New("out_ciphertext: invalid esk scalar")
+	}
+	copy(recipientPkD[:], pt[:32])
+	copy(recipientAuthD[:], pt[32:64])
+	return recipientPkD, recipientAuthD, esk, nil
 }
 
-// DecryptNoteWithEsk opens a v1 note ciphertext using the sender's ephemeral
-// secret esk and the recipient's ekPub (used by OVK recovery and erthpay1...
-// per-tx payment disclosure verification). Verifies that epk in ct matches
-// X25519(esk, G).
-func DecryptNoteWithEsk(ct []byte, cm fr.Element, recipientEKPub, esk [32]byte) (NotePlaintext, error) {
+// DecryptNoteWithEsk opens a 676-byte bundle output ciphertext using the
+// sender's ephemeral scalar esk and recipient's compressed (pk_d, auth_d)
+// (used by OVK recovery and erthpay1... payment disclosure verification).
+// Enforces ZIP-212 esk consistency, epk == CompressPoint([esk] * g_d), and
+// cm == CM(...), returning the verified plaintext and complete ShieldedAddress.
+func DecryptNoteWithEsk(ct []byte, cm fr.Element, recipientPkD, recipientAuthD [32]byte, esk gfr.Element) (NotePlaintext, ShieldedAddress, error) {
 	if len(ct) != NoteCiphertextBytes {
-		return NotePlaintext{}, errors.New("note: wrong ciphertext length")
+		return NotePlaintext{}, ShieldedAddress{}, errors.New("note: wrong ciphertext length")
 	}
-	epk := ct[:32]
-	wantEpk, err := curve25519.X25519(esk[:], curve25519.Basepoint)
+	if esk.IsZero() {
+		return NotePlaintext{}, ShieldedAddress{}, errors.New("note: zero esk")
+	}
+	pkD, err := DecompressPoint(recipientPkD[:])
 	if err != nil {
-		return NotePlaintext{}, fmt.Errorf("note: %w", err)
+		return NotePlaintext{}, ShieldedAddress{}, fmt.Errorf("note: recipient pk_d: %w", err)
 	}
-	if !bytes.Equal(epk, wantEpk) {
-		return NotePlaintext{}, errors.New("note: esk does not match ciphertext epk")
+	if _, err := DecompressPoint(recipientAuthD[:]); err != nil {
+		return NotePlaintext{}, ShieldedAddress{}, fmt.Errorf("note: recipient auth_d: %w", err)
 	}
-	shared, err := curve25519.X25519(esk[:], recipientEKPub[:])
+	shared, err := CompressPoint(Mul(pkD, esk))
 	if err != nil {
-		return NotePlaintext{}, fmt.Errorf("note: %w", err)
+		return NotePlaintext{}, ShieldedAddress{}, err
 	}
-	key, err := noteKey(shared, epk, cm)
+	aead, err := noteAEAD(noteSalt, shared[:], ct[:32], &cm)
 	if err != nil {
-		return NotePlaintext{}, err
-	}
-	aead, err := chacha20poly1305.New(key)
-	if err != nil {
-		return NotePlaintext{}, err
+		return NotePlaintext{}, ShieldedAddress{}, err
 	}
 	pt, err := aead.Open(nil, make([]byte, chacha20poly1305.NonceSize), ct[32:], nil)
 	if err != nil {
-		return NotePlaintext{}, errors.New("note: decryption failed")
+		return NotePlaintext{}, ShieldedAddress{}, errors.New("note: decryption failed")
 	}
-	return parseNotePlaintext(pt)
+	n, err := parseNotePlaintext(pt)
+	if err != nil {
+		return NotePlaintext{}, ShieldedAddress{}, err
+	}
+	if n.Esk() != esk {
+		return NotePlaintext{}, ShieldedAddress{}, errors.New("note: esk does not match rseed derivation")
+	}
+	gD := DiversifyBase(n.Diversifier)
+	wantEpk, err := CompressPoint(Mul(gD, esk))
+	if err != nil || !bytes.Equal(wantEpk[:], ct[:32]) {
+		return NotePlaintext{}, ShieldedAddress{}, errors.New("note: esk does not match ciphertext epk")
+	}
+	gx, gy := XY(gD)
+	px, py := XY(pkD)
+	dpk := DiversifiedOwnerPK(gx, gy, px, py)
+	if n.CM(dpk) != cm {
+		return NotePlaintext{}, ShieldedAddress{}, errors.New("note: commitment mismatch")
+	}
+	return n, ShieldedAddress{Diversifier: n.Diversifier, PkD: recipientPkD, AuthD: recipientAuthD}, nil
 }
